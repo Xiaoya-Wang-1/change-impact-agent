@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: cia-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: pagila
+    ports:
+      - "5433:5432"   # 5433 on your machine, so it won't clash with a local Postgres
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro   # runs only the first time (empty volume)
+      - ./scripts:/scripts:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d pagila"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+volumes:
+  pgdata:

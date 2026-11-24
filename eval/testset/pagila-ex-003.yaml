@@ -1,0 +1,13 @@
+id: pagila-ex-003
+database: pagila
+author: example
+migration: |
+  ALTER TABLE rental_big ADD CONSTRAINT rental_big_amount_nonneg CHECK (amount >= 0);
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  Needs `make bigtable`. Adding a CHECK scans every row while holding an
+  ACCESS EXCLUSIVE lock, so reads and writes on rental_big block until it finishes.
+  Safer: ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT separately.
+verified: false

@@ -1,0 +1,13 @@
+id: pagila-ex-002
+database: pagila
+author: example
+migration: |
+  ALTER TABLE film ALTER COLUMN replacement_cost TYPE integer;
+expected:
+  category: silent_change
+  affected:
+    - public.film.replacement_cost
+notes: >
+  No view uses replacement_cost, so the change succeeds, but every value like
+  20.99 is rounded to 21. Any report that sums replacement cost is quietly wrong.
+verified: false

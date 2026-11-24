@@ -1,0 +1,12 @@
+id: pagila-ex-004
+database: pagila
+author: example
+migration: |
+  ALTER TABLE customer ADD COLUMN loyalty_tier text;
+expected:
+  category: safe
+  affected: []
+notes: >
+  customer_list depends on customer, so a dependency tool flags it, but adding a
+  nullable column with no default is metadata-only and no existing query changes.
+verified: false
