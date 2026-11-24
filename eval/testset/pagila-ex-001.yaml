@@ -1,0 +1,14 @@
+id: pagila-ex-001
+database: pagila
+author: example
+migration: |
+  ALTER TABLE address DROP COLUMN phone;
+expected:
+  category: hard_break
+  affected:
+    - public.customer_list
+    - public.staff_list
+notes: >
+  Both views select address.phone, so Postgres refuses the DROP
+  ("cannot drop column ... because other objects depend on it").
+verified: false

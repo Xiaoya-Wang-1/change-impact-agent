@@ -1,0 +1,24 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Downloaded / generated data (rebuilt by `make up` / scripts)
+db/init/01_pagila_schema.sql
+db/init/02_pagila_data.sql
+data/
+outputs/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.ipynb_checkpoints

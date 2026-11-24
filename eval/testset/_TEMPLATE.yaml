@@ -1,0 +1,16 @@
+# Copy this file to <database>-<your initials>-<number>.yaml, e.g. pagila-xw-003.yaml  (ay, cw, sm, xw)
+# Files starting with "_" are ignored by the loader.
+
+id: pagila-xx-001            # must match the file name
+database: pagila
+author: your-name
+migration: |
+  -- the exact SQL change, can be several statements
+  ALTER TABLE ...;
+expected:
+  category: hard_break       # hard_break | silent_change | lock_risk | safe
+  affected:                  # views / queries that break or change (empty for lock_risk/safe is fine)
+    - public.some_view
+notes: >
+  One or two sentences: why this is the right answer.
+verified: false              # set true after you ran it on a shadow DB and saw this outcome
