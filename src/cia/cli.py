@@ -115,6 +115,41 @@ def _write_lineage_files(args: argparse.Namespace, graph, targets: list[str]) ->
     return 0
 
 
+def cmd_baseline(args: argparse.Namespace) -> int:
+    """Render a lineage-only report for an evaluation case."""
+    from pathlib import Path
+
+    from cia.baselines import lineage_only
+    from cia.db import connect
+    from cia.lineage import LineageGraph, changed_objects
+    from cia.models import TestCase
+    from cia.report import render_markdown
+
+    case = TestCase.from_yaml(args.case)
+    targets = [change.target for change in changed_objects(case.migration)]
+    if not targets:
+        print("No supported change targets found in the migration.", file=sys.stderr)
+        return 1
+
+    with connect(case.database) as conn:
+        graph = LineageGraph.from_database(conn, queries_dir=args.queries)
+
+    for name, error in graph.parse_errors.items():
+        print(f"parse error in {name}: {error}", file=sys.stderr)
+
+    report = lineage_only.run(case, graph)
+    report.safer_plan = args.safer_plan or ""
+    markdown = render_markdown(report, graph, targets)
+    if args.md:
+        path = Path(args.md)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(markdown, encoding="utf-8")
+        print(f"wrote {path}")
+    else:
+        print(markdown, end="")
+    return 0
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     print(f"TODO (Xiaoya): analyze {args.migration} and print the impact report")
     return 1
@@ -138,6 +173,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--check", action="store_true", help="compare with Postgres's pg_depend")
     p.add_argument("--queries", default="queries", help="folder of project SQL files")
     p.set_defaults(func=cmd_lineage)
+
+    p = sub.add_parser("baseline", help="render a lineage-only report from an evaluation case")
+    p.add_argument("case", help="evaluation YAML file")
+    p.add_argument("--queries", default="queries", help="folder of project SQL files")
+    p.add_argument("--safer-plan", help="reviewed migration plan to include in the report")
+    p.add_argument("--md", metavar="PATH", help="write the report to a Markdown file")
+    p.set_defaults(func=cmd_baseline)
 
     p = sub.add_parser("analyze", help="analyze a migration file")
     p.add_argument("migration")
