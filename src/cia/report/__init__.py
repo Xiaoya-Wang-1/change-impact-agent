@@ -1,4 +1,5 @@
-"""Impact report rendering (Markdown + Mermaid).  Shared: Aitong Yi + Xiaoya Wang
+"""Render change impact reports as Markdown."""
 
-- TODO render(report: ImpactReport) -> Markdown with risk score, findings table, diagram, safer plan
-"""
+from cia.report.markdown import render_markdown
+
+__all__ = ["render_markdown"]
