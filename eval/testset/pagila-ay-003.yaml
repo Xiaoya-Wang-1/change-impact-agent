@@ -1,0 +1,12 @@
+id: pagila-ay-003
+database: pagila
+author: Aitong Yi
+migration: |
+  ALTER TABLE public.category RENAME COLUMN name TO category_name;
+expected:
+  category: hard_break
+  affected:
+    - query:revenue_by_category
+notes: >
+  The existing revenue query still references c.name.
+verified: true

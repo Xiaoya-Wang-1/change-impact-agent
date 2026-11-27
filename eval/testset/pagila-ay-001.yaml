@@ -1,0 +1,13 @@
+id: pagila-ay-001
+database: pagila
+author: Aitong Yi
+migration: |
+  ALTER TABLE public.address ALTER COLUMN phone TYPE text;
+expected:
+  category: hard_break
+  affected:
+    - public.customer_list
+    - public.staff_list
+notes: >
+  PostgreSQL rejects the change because both views reference address.phone.
+verified: true

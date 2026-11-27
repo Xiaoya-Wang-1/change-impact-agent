@@ -1,0 +1,12 @@
+id: pagila-ay-010
+database: pagila
+author: Aitong Yi
+migration: |
+  ALTER TABLE public.payment RENAME COLUMN payment_date TO paid_at;
+expected:
+  category: hard_break
+  affected:
+    - query:revenue_by_category
+notes: >
+  The revenue report still uses p.payment_date to group monthly payments.
+verified: true

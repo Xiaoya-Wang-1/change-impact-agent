@@ -1,0 +1,11 @@
+id: pagila-ay-007
+database: pagila
+author: Aitong Yi
+migration: |
+  CREATE INDEX ay_rental_big_customer_idx ON public.rental_big (customer_id);
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  Requires rental_big. Building a regular index takes a lock that blocks concurrent writes.
+verified: true
