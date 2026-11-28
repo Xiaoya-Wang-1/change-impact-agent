@@ -3,7 +3,7 @@
 # Postgres loads these files automatically the first time the container starts.
 set -euo pipefail
 
-BASE="https://raw.githubusercontent.com/devrimgunduz/pagila/master"
+BASE="https://raw.githubusercontent.com/devrimgunduz/pagila/pagila-v3.1.0"
 DIR="$(cd "$(dirname "$0")/.." && pwd)/db/init"
 mkdir -p "$DIR"
 
