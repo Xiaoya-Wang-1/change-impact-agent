@@ -3,7 +3,10 @@
 # Postgres loads these files automatically the first time the container starts.
 set -euo pipefail
 
-BASE="https://raw.githubusercontent.com/devrimgunduz/pagila/pagila-v3.1.0"
+# Pinned: newer Pagila (v4+) needs Postgres 18 plus the pgvector extension,
+# and master keeps changing, so everyone would get a different schema.
+PAGILA_VERSION="pagila-v3.1.0"
+BASE="https://raw.githubusercontent.com/devrimgunduz/pagila/$PAGILA_VERSION"
 DIR="$(cd "$(dirname "$0")/.." && pwd)/db/init"
 mkdir -p "$DIR"
 

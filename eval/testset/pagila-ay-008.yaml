@@ -1,0 +1,11 @@
+id: pagila-ay-008
+database: pagila
+author: Aitong Yi
+migration: |
+  ALTER TABLE public.rental_big ADD CONSTRAINT ay_rental_big_customer_check CHECK (customer_id IS NOT NULL);
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  Requires rental_big. Adding and validating the CHECK in one statement blocks concurrent reads.
+verified: true

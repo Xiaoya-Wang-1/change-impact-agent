@@ -1,7 +1,10 @@
 ROWS ?= 5000000
+OBJ ?=
 PSQL = docker compose exec -T postgres psql -U postgres -d pagila
+# install the project as a normal package, see "Troubleshooting" in the README
+export UV_NO_EDITABLE = 1
 
-.PHONY: setup up down reset psql bigtable check test
+.PHONY: setup up down reset psql bigtable check test map
 
 ## One-time: install Python deps and create .env
 setup:
@@ -31,6 +34,10 @@ bigtable:
 
 check:
 	uv run cia check
+
+## Dependency map as Markdown: `make map` (whole database) or `make map OBJ=address.phone`
+map:
+	uv run cia lineage $(OBJ) --md outputs/lineage.md
 
 test:
 	uv run pytest -q

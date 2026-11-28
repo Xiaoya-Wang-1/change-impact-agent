@@ -18,7 +18,18 @@ make test       # validate the test set
 ```
 
 Other commands: `make psql` (SQL shell), `make down`, `make reset` (wipe and reload).
-Connection: `postgresql://postgres:postgres@localhost:5433/pagila`.
+All commands in one place: [docs/commands.md](docs/commands.md).
+Connection: `postgresql://postgres:postgres@localhost:5433/pagila` (Postgres 18, Pagila v3.1.0).
+
+Dependency map: `make map` (whole database) or `make map OBJ=address.phone` writes
+`outputs/lineage.md` with a Mermaid diagram and a table. It renders on GitHub, and in VS Code
+with the "Markdown Preview Mermaid Support" extension (`Cmd+Shift+V`).
+
+**Troubleshooting**
+- `No module named 'cia'` on macOS: something marked the `.venv` files hidden and Python skips hidden
+  `.pth` files. Add `export UV_NO_EDITABLE=1` to `~/.zshrc` and open a new terminal; uv then installs
+  the project as a normal package and reinstalls it whenever `src/` changes.
+- 0 tables after `make up`: loading failed on the first start. Run `make reset`.
 
 ## Team
 

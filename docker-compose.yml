@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16
+    image: postgres:18   # current Pagila needs 18 (uses uuidv7())
     container_name: cia-postgres
     environment:
       POSTGRES_USER: postgres
@@ -11,9 +11,11 @@ services:
     volumes:
       - ./db/init:/docker-entrypoint-initdb.d:ro   # runs only the first time (empty volume)
       - ./scripts:/scripts:ro
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql   # Postgres 18+ image layout
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d pagila"]
+      # TCP check: the temporary server used while loading Pagila only listens on a
+      # socket, so this stays unhealthy until loading has finished
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d pagila"]
       interval: 2s
       timeout: 3s
       retries: 60

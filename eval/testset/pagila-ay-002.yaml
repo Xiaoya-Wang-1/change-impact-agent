@@ -1,0 +1,12 @@
+id: pagila-ay-002
+database: pagila
+author: Aitong Yi
+migration: |
+  ALTER TABLE public.film RENAME COLUMN replacement_cost TO replacement_cost_new;
+expected:
+  category: hard_break
+  affected:
+    - query:inventory_replacement_value
+notes: >
+  The inventory report still references the original column name.
+verified: true

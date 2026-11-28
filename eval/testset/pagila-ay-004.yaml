@@ -1,0 +1,12 @@
+id: pagila-ay-004
+database: pagila
+author: Aitong Yi
+migration: |
+  ALTER TABLE public.film ALTER COLUMN replacement_cost TYPE numeric(6,1);
+expected:
+  category: silent_change
+  affected:
+    - query:inventory_replacement_value
+notes: >
+  Reducing the decimal scale rounds replacement costs and changes the totals returned by the inventory report.
+verified: true

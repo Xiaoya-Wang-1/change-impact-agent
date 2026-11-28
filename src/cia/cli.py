@@ -40,6 +40,116 @@ def cmd_testset(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_lineage(args: argparse.Namespace) -> int:
+    """Dependency map: summary, downstream of objects/migrations, Mermaid, pg_depend check."""
+    from pathlib import Path
+
+    from cia.db import connect
+    from cia.lineage import LineageGraph, changed_objects, to_mermaid
+    from cia.lineage.sources import catalog_dependencies
+
+    with connect() as conn:
+        graph = LineageGraph.from_database(conn, queries_dir=args.queries)
+        pg_edges = catalog_dependencies(conn) if args.check else set()
+
+    for name, err in graph.parse_errors.items():
+        print(f"parse error in {name}: {err}", file=sys.stderr)
+
+    if args.check:
+        ours = {(c, v) for c, v in graph.edges() if graph.g.nodes[v]["kind"] == "view"}
+        missing, extra = sorted(pg_edges - ours), sorted(ours - pg_edges)
+        print(f"pg_depend: {len(pg_edges)} column->view edges, sqlglot: {len(ours)}")
+        for c, v in missing:
+            print(f"  missing  {c} -> {v}")
+        for c, v in extra:
+            print(f"  extra    {c} -> {v}")
+        print("match" if not (missing or extra) else f"{len(missing)} missing, {len(extra)} extra")
+        return 0 if not (missing or extra) else 1
+
+    targets = list(args.objects)
+    if args.migration:
+        sql = Path(args.migration).read_text()
+        for ch in changed_objects(sql):
+            print(f"change: {ch.action} on {ch.target}")
+            targets.append(ch.target)
+
+    if not targets:
+        print(
+            f"{len(graph.objects('table'))} tables, {len(graph.objects('view'))} views, "
+            f"{len(graph.objects('query'))} queries, {len(graph.edges())} column->object edges"
+        )
+        if args.mermaid:
+            from cia.lineage.diagram import overview_mermaid
+
+            print("\n" + overview_mermaid(graph))
+        return _write_lineage_files(args, graph, [])  # overview
+
+    known = []
+    for target in targets:
+        try:
+            impacts = graph.downstream(target)
+        except KeyError as e:
+            print(e.args[0])
+            continue
+        known.append(target)
+        print(f"\n{graph.resolve(target)}: {len(impacts)} affected  {graph.features(target)}")
+        for i in impacts:
+            print(f"  depth {i.depth}  {i.kind:5}  {i.name}")
+    if args.mermaid and known:
+        print("\n" + to_mermaid(graph, known))
+    return _write_lineage_files(args, graph, known) if known else 1
+
+
+def _write_lineage_files(args: argparse.Namespace, graph, targets: list[str]) -> int:
+    """--md: impact report for `targets`, or the whole-database overview if empty."""
+    from pathlib import Path
+
+    from cia.lineage import export
+
+    if args.md:
+        doc = export.impact_markdown(graph, targets) if targets else export.overview_markdown(graph)
+        path = Path(args.md)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(doc)
+        print(f"wrote {path}")
+    return 0
+
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    """Render a lineage-only report for an evaluation case."""
+    from pathlib import Path
+
+    from cia.baselines import lineage_only
+    from cia.db import connect
+    from cia.lineage import LineageGraph, changed_objects
+    from cia.models import TestCase
+    from cia.report import render_markdown
+
+    case = TestCase.from_yaml(args.case)
+    targets = [change.target for change in changed_objects(case.migration)]
+    if not targets:
+        print("No supported change targets found in the migration.", file=sys.stderr)
+        return 1
+
+    with connect(case.database) as conn:
+        graph = LineageGraph.from_database(conn, queries_dir=args.queries)
+
+    for name, error in graph.parse_errors.items():
+        print(f"parse error in {name}: {error}", file=sys.stderr)
+
+    report = lineage_only.run(case, graph)
+    report.safer_plan = args.safer_plan or ""
+    markdown = render_markdown(report, graph, targets)
+    if args.md:
+        path = Path(args.md)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(markdown, encoding="utf-8")
+        print(f"wrote {path}")
+    else:
+        print(markdown, end="")
+    return 0
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     print(f"TODO (Xiaoya): analyze {args.migration} and print the impact report")
     return 1
@@ -54,6 +164,22 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("testset", help="validate the test set")
     p.add_argument("--dir", default="eval/testset")
     p.set_defaults(func=cmd_testset)
+
+    p = sub.add_parser("lineage", help="dependency map: what depends on a table/column")
+    p.add_argument("objects", nargs="*", help="e.g. address.phone or customer")
+    p.add_argument("--migration", help="SQL file; analyze the objects it changes")
+    p.add_argument("--mermaid", action="store_true", help="also print a Mermaid diagram")
+    p.add_argument("--md", metavar="PATH", help="write a Markdown report (whole-database overview if no objects given)")
+    p.add_argument("--check", action="store_true", help="compare with Postgres's pg_depend")
+    p.add_argument("--queries", default="queries", help="folder of project SQL files")
+    p.set_defaults(func=cmd_lineage)
+
+    p = sub.add_parser("baseline", help="render a lineage-only report from an evaluation case")
+    p.add_argument("case", help="evaluation YAML file")
+    p.add_argument("--queries", default="queries", help="folder of project SQL files")
+    p.add_argument("--safer-plan", help="reviewed migration plan to include in the report")
+    p.add_argument("--md", metavar="PATH", help="write the report to a Markdown file")
+    p.set_defaults(func=cmd_baseline)
 
     p = sub.add_parser("analyze", help="analyze a migration file")
     p.add_argument("migration")
