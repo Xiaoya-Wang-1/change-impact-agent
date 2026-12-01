@@ -11,4 +11,4 @@ expected:
 notes: >
   Both views select address.phone, so Postgres refuses the DROP
   ("cannot drop column ... because other objects depend on it").
-verified: false
+verified: true

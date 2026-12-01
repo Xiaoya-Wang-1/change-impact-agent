@@ -150,6 +150,67 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_shadow(args: argparse.Namespace) -> int:
+    """Run test cases (or a .sql file) on a shadow copy and compare with the expected answer."""
+    from pathlib import Path
+
+    import psycopg
+
+    from cia.models import TestCase
+    from cia.shadow import ShadowError, run_shadow_test, shadow_db
+
+    if args.all:
+        items = [(c.id, c.migration, c.category) for c in load_testset(args.dir)]
+    elif args.path and args.path.endswith((".yaml", ".yml")):
+        c = TestCase.from_yaml(args.path)
+        items = [(c.id, c.migration, c.category)]
+    elif args.path:
+        items = [(Path(args.path).name, Path(args.path).read_text(), None)]
+    else:
+        print("give a test case / .sql file, or --all", file=sys.stderr)
+        return 2
+
+    def run_all(dbname):
+        return [(cid, exp, run_shadow_test(mig, dbname=dbname, queries_dir=args.queries, lock_ms=args.lock_ms))
+                for cid, mig, exp in items]
+
+    try:
+        if args.no_copy:
+            results = run_all(None)
+        else:
+            print("creating shadow copy of pagila ...", file=sys.stderr)
+            with shadow_db("pagila") as name:
+                results = run_all(name)
+    except psycopg.errors.ObjectInUse:
+        print("Can't copy pagila while something else is connected to it (close `make psql`), "
+              "or run with --no-copy.", file=sys.stderr)
+        return 1
+    except ShadowError as e:
+        print(e, file=sys.stderr)
+        return 1
+
+    if len(results) == 1:
+        cid, exp, r = results[0]
+        print(f"{cid}: {r.category.value}" + (f"  (expected {exp.value})" if exp else ""))
+        print(f"migration: {'ok' if r.migration_ok else 'FAILED: ' + r.error}  ({r.duration_ms:.0f} ms)")
+        print("blocking locks:", ", ".join(f"{t} {m}" for t, m in r.blocking_locks.items()) or "none")
+        print(f"compared {len(r.checked)} dependents")
+        for f in r.findings:
+            print(f"  {f.category.value:14} {f.object_name}: {f.evidence}")
+        return 0
+
+    print(f"{'case':16} {'expected':14} {'shadow':14} {'match':6} {'ms':>7}  blocking locks")
+    matches = 0
+    for cid, exp, r in results:
+        ok = exp is None or exp == r.category
+        matches += ok
+        locks = ", ".join(f"{t.removeprefix('public.')} {m}" for t, m in r.blocking_locks.items())
+        print(f"{cid:16} {(exp.value if exp else '-'):14} {r.category.value:14} "
+              f"{'yes' if ok else 'NO':6} {r.duration_ms:7.0f}  {locks}")
+    print(f"\n{matches}/{len(results)} match the expected category")
+    return 0
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     print(f"TODO (Xiaoya): analyze {args.migration} and print the impact report")
     return 1
@@ -180,6 +241,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--safer-plan", help="reviewed migration plan to include in the report")
     p.add_argument("--md", metavar="PATH", help="write the report to a Markdown file")
     p.set_defaults(func=cmd_baseline)
+
+    p = sub.add_parser("shadow", help="run test cases on a shadow copy and see what really happens")
+    p.add_argument("path", nargs="?", help="test case YAML or .sql migration file")
+    p.add_argument("--all", action="store_true", help="run every case in --dir and compare")
+    p.add_argument("--dir", default="eval/testset")
+    p.add_argument("--queries", default="queries", help="folder of project SQL files")
+    p.add_argument("--lock-ms", type=float, default=100.0, help="blocking lock this long = lock_risk")
+    p.add_argument("--no-copy", action="store_true", help="skip the copy (still rolled back)")
+    p.set_defaults(func=cmd_shadow)
 
     p = sub.add_parser("analyze", help="analyze a migration file")
     p.add_argument("migration")
