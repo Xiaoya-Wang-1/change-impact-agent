@@ -211,6 +211,25 @@ def cmd_shadow(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_generate(args: argparse.Namespace) -> int:
+    """Auto-generate many changes, run each on a shadow copy, write training data for the ML model."""
+    import psycopg
+
+    from cia.shadow.generate import generate
+
+    try:
+        generate(
+            out=args.out, limit=args.limit, seed=args.seed, skip_big=args.skip_big,
+            use_copy=not args.no_copy, queries_dir=args.queries, lock_ms=args.lock_ms,
+            dry_run=args.dry_run,
+        )
+    except psycopg.errors.ObjectInUse:
+        print("Can't copy pagila while something else is connected to it (close `make psql`), "
+              "or run with --no-copy.", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     print(f"TODO (Xiaoya): analyze {args.migration} and print the impact report")
     return 1
@@ -250,6 +269,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lock-ms", type=float, default=100.0, help="blocking lock this long = lock_risk")
     p.add_argument("--no-copy", action="store_true", help="skip the copy (still rolled back)")
     p.set_defaults(func=cmd_shadow)
+
+    p = sub.add_parser("generate", help="auto-generate changes and record shadow outcomes (training data)")
+    p.add_argument("--out", default="data/training.csv")
+    p.add_argument("--limit", type=int, help="test only a random sample of this many changes")
+    p.add_argument("--seed", type=int, default=0, help="random seed for --limit")
+    p.add_argument("--skip-big", action="store_true", help="leave out rental_big (much faster)")
+    p.add_argument("--dry-run", action="store_true", help="only list how many changes would run")
+    p.add_argument("--queries", default="queries", help="folder of project SQL files")
+    p.add_argument("--lock-ms", type=float, default=100.0, help="blocking lock this long = lock_risk")
+    p.add_argument("--no-copy", action="store_true", help="skip the copy (still rolled back)")
+    p.set_defaults(func=cmd_generate)
 
     p = sub.add_parser("analyze", help="analyze a migration file")
     p.add_argument("migration")
