@@ -1,0 +1,13 @@
+id: pagila-sm-003
+database: pagila
+author: Sagar Mittal
+migration: |
+  UPDATE customer SET first_name = initcap(first_name);
+expected:
+  category: silent_change
+  affected:
+    - public.customer_list
+notes: >
+  Changes names like MARY to Mary. No error, but customer_list builds its name column from
+  first_name, so its output changes (and any exact-match lookups on names stop matching).
+verified: true

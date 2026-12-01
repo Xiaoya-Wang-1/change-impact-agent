@@ -1,0 +1,13 @@
+id: pagila-sm-007
+database: pagila
+author: Sagar Mittal
+migration: |
+  ALTER TABLE rental_big ADD COLUMN created_at timestamptz DEFAULT now();
+expected:
+  category: safe
+  affected: []
+notes: >
+  Needs `make bigtable`. Looks like it should rewrite 5M rows, but now() is evaluated once,
+  so Postgres (11+) stores the default as metadata and the change is instant.
+  Compare with pagila-sm-008.
+verified: true

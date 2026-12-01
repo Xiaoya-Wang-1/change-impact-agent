@@ -1,0 +1,13 @@
+id: pagila-sm-002
+database: pagila
+author: Sagar Mittal
+migration: |
+  ALTER TABLE rental ALTER COLUMN return_date TYPE date;
+expected:
+  category: silent_change
+  affected:
+    - public.rental.return_date
+notes: >
+  No view uses rental.return_date, so Postgres allows the change, but the time of day is
+  thrown away for every rental. Anything measuring late returns in hours is now wrong.
+verified: true

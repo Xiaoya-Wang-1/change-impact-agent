@@ -1,0 +1,13 @@
+id: pagila-sm-006
+database: pagila
+author: Sagar Mittal
+migration: |
+  ALTER TABLE rental_big ALTER COLUMN customer_id SET NOT NULL;
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  Needs `make bigtable`. SET NOT NULL scans every row under an ACCESS EXCLUSIVE lock.
+  Safer: add CHECK (customer_id IS NOT NULL) NOT VALID, VALIDATE it separately, then SET NOT NULL
+  (Postgres can then skip the scan).
+verified: true

@@ -1,0 +1,13 @@
+id: pagila-sm-009
+database: pagila
+author: Sagar Mittal
+migration: |
+  ALTER TABLE rental_big ADD CONSTRAINT sm_rental_big_amount_nonneg CHECK (amount >= 0) NOT VALID;
+expected:
+  category: safe
+  affected: []
+notes: >
+  Needs `make bigtable`. The safe version of pagila-ex-003: NOT VALID skips checking existing
+  rows, so the lock is held only for a moment. Existing rows can be checked later with
+  VALIDATE CONSTRAINT, which does not block reads or writes.
+verified: true

@@ -1,0 +1,13 @@
+id: pagila-sm-005
+database: pagila
+author: Sagar Mittal
+migration: |
+  ALTER TABLE rental_big ALTER COLUMN amount TYPE numeric(12,2);
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  Needs `make bigtable`. Looks harmless (amounts already have 2 decimals, so no value changes),
+  but going from unconstrained numeric to numeric(12,2) rewrites all 5M rows while holding an
+  ACCESS EXCLUSIVE lock, so reads and writes on rental_big are blocked until it finishes.
+verified: true
