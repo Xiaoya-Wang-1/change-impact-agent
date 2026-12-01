@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:18   # current Pagila needs 18 (uses uuidv7())
     container_name: cia-postgres
+    init: true   # looks after stray health-check processes, so Postgres doesn't restart
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -17,7 +18,7 @@ services:
       # socket, so this stays unhealthy until loading has finished
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d pagila"]
       interval: 2s
-      timeout: 3s
+      timeout: 10s
       retries: 60
 
 volumes:
