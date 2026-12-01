@@ -1,0 +1,13 @@
+id: pagila-sm-008
+database: pagila
+author: Sagar Mittal
+migration: |
+  ALTER TABLE rental_big ADD COLUMN token uuid DEFAULT gen_random_uuid();
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  Needs `make bigtable`. Almost the same as pagila-sm-007, but gen_random_uuid() must give
+  every row a different value, so Postgres rewrites all 5M rows under an ACCESS EXCLUSIVE lock.
+  Safer: add the column with no default, then backfill in small batches.
+verified: true

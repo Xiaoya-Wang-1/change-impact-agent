@@ -1,0 +1,17 @@
+id: pagila-sm-004
+database: pagila
+author: Sagar Mittal
+migration: |
+  DELETE FROM film_category WHERE category_id = 1;
+expected:
+  category: silent_change
+  affected:
+    - public.actor_info
+    - public.film_list
+    - public.nicer_but_slower_film_list
+    - public.sales_by_film_category
+    - query:revenue_by_category
+notes: >
+  A "remove the Action category" cleanup. Nothing references film_category with a foreign key,
+  so the delete succeeds, but every view and report that groups films by category changes.
+verified: true

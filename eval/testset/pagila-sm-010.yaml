@@ -1,0 +1,13 @@
+id: pagila-sm-010
+database: pagila
+author: Sagar Mittal
+migration: |
+  ALTER TABLE customer ALTER COLUMN email TYPE varchar(20);
+expected:
+  category: hard_break
+  affected:
+    - public.customer.email
+notes: >
+  No view uses customer.email, so a dependency tool sees nothing wrong, but many existing emails
+  are longer than 20 characters, so the migration fails with "value too long" in the middle of a deploy.
+verified: true

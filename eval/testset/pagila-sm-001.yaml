@@ -1,0 +1,14 @@
+id: pagila-sm-001
+database: pagila
+author: Sagar Mittal
+migration: |
+  UPDATE film SET rental_rate = round(rental_rate);
+expected:
+  category: silent_change
+  affected:
+    - public.film_list
+    - public.nicer_but_slower_film_list
+notes: >
+  A "clean up the prices" data migration. Nothing errors, but every rental rate like
+  0.99 or 4.99 becomes 1.00 or 5.00, so the price shown by both film list views quietly changes.
+verified: true
