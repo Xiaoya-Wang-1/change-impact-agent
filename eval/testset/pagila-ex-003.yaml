@@ -10,4 +10,4 @@ notes: >
   Needs `make bigtable`. Adding a CHECK scans every row while holding an
   ACCESS EXCLUSIVE lock, so reads and writes on rental_big block until it finishes.
   Safer: ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT separately.
-verified: false
+verified: true
