@@ -18,24 +18,33 @@ PRODUCTION_ROWS = 50_000_000  # "what if this table were production-sized?" for 
 # ---------------------------------------------------------------- scrubbing
 
 _SCRUB = [
-    # invalid input syntax for type integer: "abc"
-    (re.compile(r'(invalid input (?:syntax|value) for (?:type )?[\w ]+: )"[^"]*"', re.I), r"\1<value>"),
+    # invalid input syntax for type integer: "abc"  -> drop EVERYTHING after the colon: the value
+    # can itself contain quotes (e.g. XML), so stopping at the next quote would leak the rest
+    (re.compile(r"(invalid input (?:syntax|value) for (?:type )?[\w ]+:).*", re.I | re.S), r"\1 <value>"),
+    # malformed array literal: "{...}"
+    (re.compile(r"(malformed [\w ]+ literal:).*", re.I | re.S), r"\1 <value>"),
     # value "99999999999" is out of range for type integer
-    (re.compile(r'\bvalue "[^"]*"', re.I), "value <value>"),
+    (re.compile(r"\bvalue .*? (is out of range)", re.I | re.S), r"value <value> \1"),
     # Key (email)=(a@b.com) already exists
-    (re.compile(r"(Key \([^)]*\))=\((?:[^()]|\([^()]*\))*\)"), r"\1=(<value>)"),
+    (re.compile(r"(Key \([^)]*\))=\(.*\)", re.S), r"\1=(<value>)"),
     # Failing row contains (1, 'x', ...)
-    (re.compile(r"(Failing row contains )\(.*\)", re.I), r"\1(<values>)"),
+    (re.compile(r"(Failing row contains )\(.*\)", re.I | re.S), r"\1(<values>)"),
     # any single-quoted literal
     (re.compile(r"'(?:[^']|'')*'"), "'<value>'"),
+    # a double-quoted "name" longer than any Postgres identifier (63 bytes) is data, not a name
+    (re.compile(r'"[^"]{64,}"'), '"<value>"'),
 ]
+MAX_MESSAGE = 300
 
 
 def scrub(text: str) -> str:
-    """Remove literal values from a Postgres message; keeps identifiers, types and keywords."""
+    """Remove literal values from a Postgres message; keeps identifiers, types and keywords.
+
+    Messages go to the LLM, so this errs on the side of removing too much, and caps the length.
+    """
     for pattern, repl in _SCRUB:
         text = pattern.sub(repl, text)
-    return text
+    return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE] + " …"
 
 
 def duration_bucket(ms: float) -> str:
@@ -71,6 +80,25 @@ def find_dependents(graph: LineageGraph, targets: list[str]) -> list[dict]:
             **graph.features(target),
         })
     return out
+
+
+MAX_VIEW_SQL = 2000  # per view, characters
+
+
+def view_definitions(graph: LineageGraph, dependents: list[dict]) -> dict[str, str]:
+    """SQL definitions of the views the change reaches (code from pg_get_viewdef, no row data).
+
+    The LLM needs them to write a safer plan that rewrites a view (e.g. a new view without a
+    column that is being removed). Only affected views, each capped in length.
+    """
+    out: dict[str, str] = {}
+    for target in dependents:
+        for d in target["dependents"]:
+            if d["kind"] == "view" and d["name"] not in out:
+                sql = (graph.g.nodes[d["name"]].get("sql") or "").strip()
+                if sql:
+                    out[d["name"]] = sql if len(sql) <= MAX_VIEW_SQL else sql[:MAX_VIEW_SQL] + "\n-- (truncated)"
+    return dict(sorted(out.items()))
 
 
 # ---------------------------------------------------------------- 3. predict_risk (Cassandra)

@@ -10,6 +10,9 @@ Rules (see agent-design.zh.md):
 - Facts first: the category is always the shadow test's. For silent_change the LLM may set the
   risk score within 40-90 (how bad the change is); every other category has a fixed score.
 - A tool failure (database down, lock timeout) fails the case. We never let the LLM guess.
+- The safer plan is verified: the LLM writes `plan_sql` (first, safe phase only), the system
+  checks it against an allowlist and runs it on the same shadow copy (rolled back). If it doesn't
+  pass, the LLM gets a metadata summary and revises, at most MAX_REVISIONS times (see plan.py).
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import psycopg
 from cia.agent import tools
 from cia.agent.cache import LLMCache
 from cia.agent.llm import LLMClient, LLMError, LLMReply, Message
+from cia.agent.plan import PlanCheck, Verifier, make_verifier
 from cia.agent.runlog import RESULTS_DIR, RUNS_DIR, RunLog, save_result
 from cia.db import connect
 from cia.lineage import LineageGraph
@@ -36,6 +40,7 @@ from cia.shadow.runner import DEFAULT_LOCK_MS
 APPROACH = "full_agent"
 MAX_ATTEMPTS = 3  # per LLM call, for retryable errors (rate limit, 5xx, network)
 MAX_INVALID = 1  # extra tries when the reply isn't valid JSON
+MAX_REVISIONS = 2  # times the LLM may revise a safer plan that failed verification
 SILENT_RISK_RANGE = (40, 90)
 FIXED_RISK = {Category.SAFE: 0.0, Category.LOCK_RISK: 50.0, Category.HARD_BREAK: 100.0}
 DEFAULT_SILENT_RISK = 70.0
@@ -53,12 +58,20 @@ Rules:
 6. If the model prediction disagrees with the shadow test, explain why in disagreement_note
    (e.g. our test tables are small, so a lock that is short here can be long in production).
    Otherwise leave it empty.
+7. plan_sql: the SQL statements of the FIRST phase of your safer plan, the part that can run right
+   now without breaking or changing anything that exists (e.g. ADD COLUMN, CREATE INDEX,
+   ADD CONSTRAINT ... NOT VALID, VALIDATE CONSTRAINT, CREATE VIEW). Only ALTER TABLE, CREATE INDEX,
+   CREATE VIEW and COMMENT ON are allowed: no SELECT, INSERT, UPDATE, DELETE, DROP or transaction
+   statements. Describe data backfills and later steps in safer_plan instead. The system tests
+   plan_sql on a disposable copy: it passes only if nothing errors, no view or query result
+   changes and no table stays locked. Use an empty list only when the category is safe.
 
 Reply with only a JSON object:
 {"category": "<shadow test category>",
  "risk_score": <integer 0-100>,
  "explanation": "<2-5 sentences for an engineer: what breaks or changes, and why>",
  "safer_plan": "<numbered steps for a safer way to make this change; SQL in backticks; empty if already safe>",
+ "plan_sql": ["<statement>", "..."],
  "disagreement_note": "<empty, or why the model prediction and the test disagree>"}"""
 
 
@@ -72,6 +85,7 @@ class Facts:
     dependents: list[dict]
     ml: dict
     shadow: ShadowResult
+    views: dict[str, str] = field(default_factory=dict)  # affected view -> SQL definition (code, no data)
 
 
 @dataclass
@@ -87,6 +101,7 @@ class AnalysisResult:
     log_path: Path | None = None
     graph: LineageGraph | None = None  # for render_markdown()
     prompt: str = ""  # the facts message sent to the LLM (metadata only), for transparency
+    plan_checks: list[dict] = field(default_factory=list)  # one per verification attempt
 
     def result_row(self) -> dict:
         r = self.report
@@ -112,7 +127,8 @@ def gather_facts(migration: str, graph: LineageGraph, shadow_dbname: str, querie
 
     t = time.perf_counter()
     dependents = tools.find_dependents(graph, [c["target"] for c in changes])
-    log.event("tool", name="find_dependents", ms=_ms(t),
+    views = tools.view_definitions(graph, dependents)
+    log.event("tool", name="find_dependents", ms=_ms(t), views_sent=sorted(views),
               result=[{"target": d["target"], "n": len(d["dependents"])} for d in dependents])
 
     t = time.perf_counter()
@@ -125,7 +141,7 @@ def gather_facts(migration: str, graph: LineageGraph, shadow_dbname: str, querie
     log.event("tool", name="run_shadow_test", ms=_ms(t), result={
         "category": shadow.category.value, "migration_ok": shadow.migration_ok,
         "n_findings": len(shadow.findings), "checked": len(shadow.checked)})
-    return Facts(migration, changes, dependents, ml, shadow)
+    return Facts(migration, changes, dependents, ml, shadow, views)
 
 
 def facts_prompt(f: Facts) -> str:
@@ -139,6 +155,13 @@ def facts_prompt(f: Facts) -> str:
     lines += tools.shadow_facts(f.shadow)
     lines += ["", "Model prediction (not a test result):"]
     lines += tools.ml_facts(f.ml)
+    if f.views:  # only when the change reaches views, so other prompts (and their cache) are unchanged
+        lines += ["", "Definitions of the affected views (SQL code only, no row data):"]
+        for name, sql in f.views.items():
+            lines += [f"-- {name}", sql]
+        lines += ["Note: CREATE OR REPLACE VIEW can only add columns at the end; it cannot drop, rename or "
+                  "reorder columns. To remove a column from a view, the first phase can create a new view "
+                  "(for example <view>_v2) next to the old one."]
     return "\n".join(lines)
 
 
@@ -166,6 +189,12 @@ def parse_reply(text: str) -> tuple[dict | None, str]:
     for key in ("safer_plan", "disagreement_note", "category"):
         if key in data and data[key] is not None and not isinstance(data[key], str):
             return None, f"{key} must be a string"
+    plan_sql = data.get("plan_sql") or []
+    if isinstance(plan_sql, str):  # tolerate a single statement given as a string
+        plan_sql = [plan_sql]
+    if not isinstance(plan_sql, list) or not all(isinstance(x, str) for x in plan_sql):
+        return None, "plan_sql must be a list of SQL strings"
+    data["plan_sql"] = [x.strip() for x in plan_sql if x.strip()]
     return data, ""
 
 
@@ -206,17 +235,18 @@ class _Caller:
         raise AssertionError("unreachable")
 
 
-def ask_llm(facts: Facts, caller: _Caller, log: RunLog) -> dict:
-    """Send the facts, validate the JSON, retry once if it's invalid. Raises LLMError."""
-    messages: list[Message] = [{"role": "system", "content": SYSTEM_PROMPT},
-                               {"role": "user", "content": facts_prompt(facts)}]
+def ask_llm(messages: list[Message], caller: _Caller, log: RunLog) -> tuple[dict, list[Message]]:
+    """Send the conversation, validate the JSON, retry once if it's invalid. Raises LLMError.
+
+    Returns the data and the conversation with the accepted reply appended (for revisions).
+    """
     for tries in range(MAX_INVALID + 1):
         reply = caller(messages)
         data, problem = parse_reply(reply.text)
         if data is not None:
             if not reply.cached:  # only replies that passed validation are cached
                 caller.cache.put(caller.llm.provider, caller.llm.model, messages, reply)
-            return data
+            return data, messages + [{"role": "assistant", "content": reply.text}]
         log.event("invalid_output", attempt=tries + 1, problem=problem, cached=reply.cached)
         messages = messages + [
             {"role": "assistant", "content": reply.text},
@@ -244,7 +274,45 @@ def _one_step_per_line(plan: str) -> str:
     return re.sub(r"(?<=\S)[ \t]+(?=\d{1,2}\.\s+\S)", "\n", plan)
 
 
-def build_report(facts: Facts, case_id: str, llm_out: dict | None, approach: str = APPROACH) -> ImpactReport:
+VIEW_HINT = ("Hint: CREATE OR REPLACE VIEW cannot drop, rename or reorder view columns. To stop using a "
+             "column, the first phase can create NEW views (for example <view>_v2) with the same query minus "
+             "that column, so readers can switch over before anything is dropped.")
+
+
+def verify_and_revise(llm_out: dict, convo: list[Message], verifier: Verifier, caller: _Caller,
+                      log: RunLog, hint: str = "") -> tuple[dict, list[dict], PlanCheck]:
+    """Test plan_sql on the shadow copy; on failure send the summary back and let the LLM revise.
+
+    Only safer_plan / plan_sql are taken from a revision: the explanation and risk score stay
+    from the first reply, which reasoned about the facts.
+    """
+    checks: list[dict] = []
+    for attempt in range(1, MAX_REVISIONS + 2):
+        statements = llm_out.get("plan_sql") or []
+        t = time.perf_counter()
+        check = verifier(statements)
+        log.event("plan_check", attempt=attempt, status=check.status, plan_sql=statements,
+                  summary=check.lines, ms=_ms(t))
+        checks.append({"attempt": attempt, "status": check.status, "plan_sql": statements, "lines": check.lines})
+        if check.status not in ("failed", "rejected") or attempt > MAX_REVISIONS:
+            return llm_out, checks, check
+        what = ("was rejected without running" if check.status == "rejected"
+                else "was tested on a disposable copy and did not pass")
+        convo = convo + [{"role": "user", "content":
+                          f"Your plan_sql {what}:\n" + "\n".join(check.lines) +
+                          "\nRevise the plan so that its first phase changes nothing that exists now. "
+                          + (f"{hint} " if hint else "") + "Reply with the same JSON object."}]
+        try:
+            revised, convo = ask_llm(convo, caller, log)
+        except LLMError as e:  # keep the last plan; the case itself is still fine
+            log.event("plan_revision_failed", kind=e.kind, message=str(e)[:200])
+            return llm_out, checks, check
+        llm_out = {**llm_out, "safer_plan": revised.get("safer_plan", ""), "plan_sql": revised.get("plan_sql", [])}
+    raise AssertionError("unreachable")
+
+
+def build_report(facts: Facts, case_id: str, llm_out: dict | None, approach: str = APPROACH,
+                 plan_check: PlanCheck | None = None, plan_attempts: int = 0) -> ImpactReport:
     shadow = facts.shadow
     category = shadow.category
     findings = list(shadow.findings)
@@ -277,32 +345,50 @@ def build_report(facts: Facts, case_id: str, llm_out: dict | None, approach: str
     ]
     if not any(p.get("supported") for p in facts.ml.values()):
         limitations.append("No ML prediction yet (the risk model is a placeholder).")
-    if safer_plan:
-        limitations.append("The safer plan is not yet verified on a shadow copy.")
+    if safer_plan and plan_check is None:
+        limitations.append("The safer plan was not verified on a shadow copy.")
+    elif plan_check is not None and plan_check.status != "passed":
+        reason = plan_check.lines[0].lstrip("- ") if plan_check.lines else plan_check.status
+        verdict = {"failed": f"failed verification on a shadow copy after {plan_attempts} attempt(s)",
+                   "rejected": f"was rejected by the safety check after {plan_attempts} attempt(s)"}.get(
+                       plan_check.status, "could not be verified on a shadow copy")
+        limitations.append(f"The safer plan {verdict}: {reason}")
 
     return ImpactReport(
         change_id=case_id, approach=approach, category=category, findings=findings, risk_score=risk,
         explanation=explanation, safer_plan=safer_plan, migration=facts.migration, ml_prediction=facts.ml,
-        plan_verified=None, checked=list(shadow.checked), limitations=limitations,
+        plan_verified=plan_check.verified if plan_check else None, checked=list(shadow.checked),
+        limitations=limitations,
     )
 
 
 def analyze_facts(facts: Facts, case_id: str, llm: LLMClient, cache: LLMCache, log: RunLog,
-                  skip_llm: bool = False, sleep: Callable[[float], None] = time.sleep) -> AnalysisResult:
-    """Steps 5-8 (no database needed): ask the LLM, merge, build the report."""
+                  skip_llm: bool = False, sleep: Callable[[float], None] = time.sleep,
+                  verifier: Verifier | None = None) -> AnalysisResult:
+    """Steps 5-8: ask the LLM, verify its plan (if a verifier is given), merge, build the report.
+
+    Without a verifier no database is needed (unit tests); plan_verified then stays None.
+    """
     caller = _Caller(llm, cache, log, skip_llm, sleep)
     targets = [c["target"] for c in facts.changes]
     prompt = facts_prompt(facts)
+    messages: list[Message] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
     try:
-        llm_out = ask_llm(facts, caller, log)
+        llm_out, convo = ask_llm(messages, caller, log)
     except LLMError as e:
         status = "incomplete" if e.kind == "quota_exhausted" else "failed"
         return AnalysisResult(case_id, status, build_report(facts, case_id, None), targets,
                               error=str(e), error_kind=e.kind, llm_calls=caller.calls, prompt=prompt)
-    report = build_report(facts, case_id, llm_out)
+    checks: list[dict] = []
+    last: PlanCheck | None = None
+    if verifier is not None and facts.shadow.category != Category.SAFE:
+        llm_out, checks, last = verify_and_revise(llm_out, convo, verifier, caller, log,
+                                                  hint=VIEW_HINT if facts.views else "")
+    report = build_report(facts, case_id, llm_out, plan_check=last, plan_attempts=len(checks))
     log.event("merge", llm_category=llm_out.get("category"), category=report.category.value,
-              llm_risk=llm_out.get("risk_score"), risk=report.risk_score)
-    return AnalysisResult(case_id, "ok", report, targets, llm_calls=caller.calls, prompt=prompt)
+              llm_risk=llm_out.get("risk_score"), risk=report.risk_score, plan_verified=report.plan_verified)
+    return AnalysisResult(case_id, "ok", report, targets, llm_calls=caller.calls, prompt=prompt,
+                          plan_checks=checks)
 
 
 # ---------------------------------------------------------------- entry point
@@ -332,14 +418,20 @@ def analyze(
     log = RunLog(case_id, runs_dir)
     log.event("run_start", case=case_id, approach=APPROACH, provider=llm.provider, model=llm.model)
     graph = None
+
+    def run(shadow_name: str) -> AnalysisResult:  # facts, AI and plan check all use this one copy
+        facts = gather_facts(migration, graph, shadow_name, queries_dir, lock_ms, log)
+        return analyze_facts(facts, case_id, llm, cache, log, skip_llm=skip_llm,
+                             verifier=make_verifier(shadow_name, queries_dir, lock_ms))
+
     try:
         with connect(dbname) as conn:
             graph = LineageGraph.from_database(conn, queries_dir=queries_dir)
         if shadow_dbname:
-            facts = gather_facts(migration, graph, shadow_dbname, queries_dir, lock_ms, log)
+            result = run(shadow_dbname)
         else:
             with shadow_db(dbname) as name:
-                facts = gather_facts(migration, graph, name, queries_dir, lock_ms, log)
+                result = run(name)
     except psycopg.errors.ObjectInUse as e:
         result = AnalysisResult(case_id, "failed", error="can't copy the database while another session "
                                 "is connected to it (close `make psql`)", error_kind="tool")
@@ -348,8 +440,6 @@ def analyze(
         message = str(e).splitlines()[0] if str(e) else type(e).__name__
         result = AnalysisResult(case_id, "failed", error=f"tool failed: {tools.scrub(message)}", error_kind="tool")
         log.event("tool_error", kind=type(e).__name__, message=tools.scrub(message))
-    else:
-        result = analyze_facts(facts, case_id, llm, cache, log, skip_llm=skip_llm)
 
     result.duration_ms = _ms(start)
     result.log_path = log.path

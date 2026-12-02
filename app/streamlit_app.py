@@ -431,8 +431,25 @@ def render_analysis() -> None:
 
         st.subheader("Safer migration plan")
         st.markdown(report.safer_plan or "_No plan needed or none provided._")
-        if report.plan_verified is None and report.safer_plan:
-            st.caption("Not yet verified on a shadow copy.")
+        checks = result.plan_checks
+        if report.plan_verified is True:
+            st.success(f"✅ Verified on a shadow copy: the first phase ran without breaking or changing "
+                       f"anything (attempt {len(checks)} of {len(checks)}).")
+        elif report.plan_verified is False:
+            st.error(f"❌ The plan did not pass the shadow-copy check after {len(checks)} attempt(s).")
+        elif checks:
+            st.warning("The plan could not be verified: " + "; ".join(checks[-1]["lines"]))
+        elif report.safer_plan:
+            st.caption("Not verified on a shadow copy.")
+        if checks:
+            with st.expander(f"Plan verification attempts ({len(checks)})"):
+                st.caption("The system (not the AI) checked each plan_sql against the allowlist and ran it on "
+                           "the disposable copy, then rolled back. Only this summary went back to the AI.")
+                for c in checks:
+                    icon = {"passed": "✅", "failed": "❌", "rejected": "⛔"}.get(c["status"], "⚠️")
+                    st.markdown(f"**Attempt {c['attempt']}** · {icon} {c['status']}")
+                    st.code(";\n".join(c["plan_sql"]) or "(empty)", language="sql")
+                    st.code("\n".join(c["lines"]), language="text")
 
         if report.ml_prediction:
             st.subheader("ML prediction (not a test result)")

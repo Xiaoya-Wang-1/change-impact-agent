@@ -93,8 +93,8 @@ def test_ml_placeholder_has_the_agreed_shape():
 
 
 def test_parse_reply():
-    assert pipeline.parse_reply(json.dumps(GOOD))[0] == GOOD
-    assert pipeline.parse_reply("```json\n" + json.dumps(GOOD) + "\n```")[0] == GOOD
+    assert pipeline.parse_reply(json.dumps(GOOD))[0] == {**GOOD, "plan_sql": []}  # plan_sql defaults to []
+    assert pipeline.parse_reply("```json\n" + json.dumps(GOOD) + "\n```")[0] == {**GOOD, "plan_sql": []}
     assert pipeline.parse_reply("not json")[0] is None
     assert pipeline.parse_reply(json.dumps({**GOOD, "risk_score": True}))[0] is None
     assert pipeline.parse_reply(json.dumps({**GOOD, "risk_score": 101}))[0] is None
@@ -134,7 +134,7 @@ def test_report_fields(env):
     safe = {f.object_name for f in rep.findings if f.category == Category.SAFE}
     assert safe == {"public.film_list"}  # compared and unchanged: connected but safe
     assert set(rep.affected) == {"query:inventory_replacement_value", "public.film.replacement_cost"}
-    assert any("not yet verified" in item for item in rep.limitations)
+    assert any("was not verified" in item for item in rep.limitations)  # no verifier in this test
 
 
 # ---------------------------------------------------------------- cache, retries, failures
