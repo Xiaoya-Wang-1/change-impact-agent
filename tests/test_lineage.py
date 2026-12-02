@@ -104,6 +104,19 @@ def test_resolve_unknown(graph):
          [ChangedObject("public.film.rental_rate", "alter_column"), ChangedObject("public.film.title", "drop_column")]),
         ("DROP TABLE IF EXISTS actor CASCADE;", [ChangedObject("public.actor", "drop_table")]),
         ("CREATE INDEX idx ON rental_big (customer_id);", [ChangedObject("public.rental_big", "create_index")]),
+        # data changes: UPDATE -> the columns it sets; DELETE / INSERT / TRUNCATE -> the table
+        ("UPDATE inventory SET store_id = 1 WHERE store_id = 2;",
+         [ChangedObject("public.inventory.store_id", "update_column")]),
+        ("UPDATE customer AS c SET activebool = false, email = lower(email) WHERE c.store_id = 2",
+         [ChangedObject("public.customer.activebool", "update_column"),
+          ChangedObject("public.customer.email", "update_column")]),
+        ("UPDATE film SET (length, rating) = (1, 'G')",
+         [ChangedObject("public.film.length", "update_column"), ChangedObject("public.film.rating", "update_column")]),
+        ('UPDATE public."film" SET "title" = upper(title)', [ChangedObject("public.film.title", "update_column")]),
+        ("DELETE FROM film_category WHERE category_id = 1;", [ChangedObject("public.film_category", "delete_rows")]),
+        ("INSERT INTO category (name) VALUES ('x');", [ChangedObject("public.category", "insert_rows")]),
+        ("TRUNCATE TABLE ONLY rental_big, film_actor RESTART IDENTITY CASCADE",
+         [ChangedObject("public.rental_big", "truncate"), ChangedObject("public.film_actor", "truncate")]),
         ("-- just a comment\n", []),
     ],
 )
@@ -160,3 +173,12 @@ def test_markdown_export(graph):
 
     overview = export.overview_markdown(graph)
     assert "# Dependency map overview" in overview and "| view | `customer_list` |" in overview
+
+
+def test_lineage_only_now_sees_data_changes(graph):
+    # before, a DELETE had no target, so the baseline called it safe without looking
+    report = lineage_only.run(_case("DELETE FROM address WHERE address_id = 1;"), graph)
+    assert report.category == Category.HARD_BREAK
+    assert set(report.affected) == {"public.customer_list", "public.vip_phones"}
+    report = lineage_only.run(_case("UPDATE customer SET email = lower(email);"), graph)
+    assert report.category == Category.SAFE  # no view reads customer.email
