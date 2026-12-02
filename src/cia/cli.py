@@ -231,8 +231,90 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
-    print(f"TODO (Xiaoya): analyze {args.migration} and print the impact report")
-    return 1
+    """Full agent: fixed tool pipeline + one LLM call -> impact report (Markdown)."""
+    from pathlib import Path
+
+    import psycopg
+
+    from cia.agent import analyze
+    from cia.agent.cache import LLMCache
+    from cia.agent.llm import FakeLLM, LLMError, from_env
+    from cia.models import TestCase
+    from cia.report import render_markdown
+    from cia.shadow import shadow_db
+
+    if args.all:
+        items = [(c.id, c.migration, c.category) for c in load_testset(args.dir)]
+    elif args.path and args.path.endswith((".yaml", ".yml")):
+        c = TestCase.from_yaml(args.path)
+        items = [(c.id, c.migration, c.category)]
+    elif args.path:
+        items = [(Path(args.path).stem, Path(args.path).read_text(), None)]
+    else:
+        print("give a test case / .sql file, or --all", file=sys.stderr)
+        return 2
+
+    try:
+        llm = FakeLLM() if args.fake else from_env()
+    except LLMError as e:
+        print(f"LLM not configured: {e}", file=sys.stderr)
+        return 2
+    cache = LLMCache(enabled=not (args.no_cache or args.fake))
+    results_dir = None if args.fake else "data/results"  # fake runs never reach the scorer
+
+    def run(shadow_name: str | None) -> list:
+        out, quota_hit = [], False
+        for cid, mig, expected in items:
+            r = analyze(mig, cid, llm, shadow_dbname=shadow_name, queries_dir=args.queries,
+                        lock_ms=args.lock_ms, cache=cache, results_dir=results_dir, skip_llm=quota_hit)
+            quota_hit = quota_hit or r.error_kind == "quota_exhausted"
+            out.append((r, expected))
+            if args.all:
+                print(f"{cid:16} {r.status:10} {(r.report.category.value if r.report else '-'):14} "
+                      f"llm_calls={r.llm_calls}", file=sys.stderr)
+        return out
+
+    try:
+        if len(items) > 1:
+            print("creating shadow copy of pagila ...", file=sys.stderr)
+            with shadow_db("pagila") as name:
+                results = run(name)
+        else:
+            results = run(None)
+    except psycopg.errors.ObjectInUse:
+        print("Can't copy pagila while something else is connected to it (close `make psql`).",
+              file=sys.stderr)
+        return 1
+    except psycopg.OperationalError as e:
+        print(f"Database not reachable (is Docker running? `make up`): {str(e).splitlines()[0]}",
+              file=sys.stderr)
+        return 1
+
+    out_dir = Path(args.out_dir)
+    for r, expected in results:
+        if r.report is None:
+            print(f"{r.case_id}: {r.status}: {r.error}", file=sys.stderr)
+            continue
+        markdown = render_markdown(r.report, r.graph, r.targets) if r.graph else ""
+        if r.status != "ok":
+            markdown = f"> **Status: {r.status}** ({r.error_kind}): {r.error}\n\n" + markdown
+        if args.md and len(results) == 1:
+            path = Path(args.md)
+        elif args.all:
+            path = out_dir / f"{r.case_id}.md"
+        else:
+            path = None
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(markdown, encoding="utf-8")
+            print(f"wrote {path}", file=sys.stderr)
+        else:
+            print(markdown, end="")
+        match = "" if expected is None else f"  (expected {expected.value})"
+        print(f"{r.case_id}: {r.status}, {r.report.category.value}, risk {r.report.risk_score:g}, "
+              f"{r.llm_calls} LLM call(s), {r.duration_ms / 1000:.1f}s{match}  log: {r.log_path}",
+              file=sys.stderr)
+    return 0 if all(r.status == "ok" for r, _ in results) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -281,8 +363,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-copy", action="store_true", help="skip the copy (still rolled back)")
     p.set_defaults(func=cmd_generate)
 
-    p = sub.add_parser("analyze", help="analyze a migration file")
-    p.add_argument("migration")
+    p = sub.add_parser("analyze", help="full agent: analyze a migration and write the impact report")
+    p.add_argument("path", nargs="?", help="test case YAML or .sql migration file")
+    p.add_argument("--all", action="store_true", help="analyze every case in --dir")
+    p.add_argument("--dir", default="eval/testset")
+    p.add_argument("--md", metavar="PATH", help="write the report here (single case)")
+    p.add_argument("--out-dir", default="outputs/agent", help="where --all writes one report per case")
+    p.add_argument("--queries", default="queries", help="folder of project SQL files")
+    p.add_argument("--lock-ms", type=float, default=100.0, help="blocking lock this long = lock_risk")
+    p.add_argument("--no-cache", action="store_true", help="don't read or write data/llm_cache")
+    p.add_argument("--fake", action="store_true", help="offline: scripted LLM, no key, nothing saved to results")
     p.set_defaults(func=cmd_analyze)
 
     args = parser.parse_args(argv)
