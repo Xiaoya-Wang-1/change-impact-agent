@@ -198,6 +198,15 @@ def parse_reply(text: str) -> tuple[dict | None, str]:
     return data, ""
 
 
+def _backoff(kind: str, attempt: int) -> float:
+    """Wait before retrying when the provider didn't say how long.
+
+    A rate limit is usually per minute, so 2 s / 4 s gave up inside the same window (this
+    happened on a full run): wait 20 s, then 40 s. Server errors are short blips: 2 s, 4 s.
+    """
+    return 20.0 * attempt if kind == "rate_limit" else 2.0 ** attempt
+
+
 class _Caller:
     """One LLM call with cache, retries and logging. Counts real API calls."""
 
@@ -222,7 +231,7 @@ class _Caller:
                 reply = self.llm.chat(messages, json_mode=True)
             except LLMError as e:
                 last = attempt == MAX_ATTEMPTS or not e.retryable
-                wait = None if last else min(e.retry_after or 2.0 ** attempt, 60.0)
+                wait = None if last else min(e.retry_after or _backoff(e.kind, attempt), 60.0)
                 self.log.event("llm_error", kind=e.kind, status=e.status, attempt=attempt, ms=_ms(t),
                                message=str(e)[:300], retry_in_s=wait)
                 if last:
