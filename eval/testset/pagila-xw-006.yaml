@@ -1,0 +1,14 @@
+id: pagila-xw-006
+database: pagila
+author: Xiaoya Wang
+migration: |
+  UPDATE film SET length = length / 60;
+expected:
+  category: silent_change
+  affected:
+    - public.film_list
+    - public.nicer_but_slower_film_list
+notes: >
+  A unit bug: minutes converted to hours with integer division (117 -> 1). Every film's length
+  in both film lists changes, with no error. Safer: add a new column for the new unit instead.
+verified: true
