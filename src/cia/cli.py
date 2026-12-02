@@ -320,6 +320,33 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0 if all(r.status == "ok" for r, _ in results) else 1
 
 
+def cmd_runs(args: argparse.Namespace) -> int:
+    """Statistics from the agent's run logs (data/runs/)."""
+    from cia.agent import runstats
+
+    every = runstats.load_runs(args.dir, day=args.day, include_fake=args.include_fake)
+    runs = every if args.all_runs else runstats.latest_per_case(every)
+
+    if args.case:
+        matches = [r for r in every if r.case == args.case]
+        if not matches:
+            print(f"No runs of {args.case} in {args.dir}.", file=sys.stderr)
+            return 1
+        print(runstats.format_timeline(matches[-1], messages=args.messages))
+        if len(matches) > 1:
+            print(f"\n({len(matches)} runs of this case; this is the latest)")
+        return 0
+    if args.failed:
+        print(runstats.format_failed(runs))
+        return 0
+    try:
+        expected = {c.id: c.category.value for c in load_testset(args.testset)}
+    except Exception:  # noqa: BLE001 - the sanity check is optional
+        expected = {}
+    print(runstats.format_overview(runs, every, expected, root=args.dir, latest_only=not args.all_runs))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cia", description="Change Impact Agent")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -377,6 +404,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-cache", action="store_true", help="don't read or write data/llm_cache")
     p.add_argument("--fake", action="store_true", help="offline: scripted LLM, no key, nothing saved to results")
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("runs", help="statistics from the agent's run logs (data/runs/)")
+    p.add_argument("case", nargs="?", help="show the timeline of this case's latest run")
+    p.add_argument("--failed", action="store_true", help="only cases that failed, and plans that failed")
+    p.add_argument("--all-runs", action="store_true", help="count every run, not just the latest per case")
+    p.add_argument("--day", metavar="YYYY-MM-DD", help="only runs from this day")
+    p.add_argument("--include-fake", action="store_true", help="also count runs with the fake AI")
+    p.add_argument("--messages", action="store_true", help="with a case: also print what was sent to the AI")
+    p.add_argument("--dir", default="data/runs", help="where the run logs are")
+    p.add_argument("--testset", default="eval/testset", help="for the expected-answer sanity check")
+    p.set_defaults(func=cmd_runs)
 
     args = parser.parse_args(argv)
     return args.func(args)
