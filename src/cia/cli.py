@@ -311,8 +311,11 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         else:
             print(markdown, end="")
         match = "" if expected is None else f"  (expected {expected.value})"
+        plan = {True: "passed", False: "failed", None: "-"}[r.report.plan_verified]
+        if r.plan_checks:
+            plan += f" ({len(r.plan_checks)} attempt(s))"
         print(f"{r.case_id}: {r.status}, {r.report.category.value}, risk {r.report.risk_score:g}, "
-              f"{r.llm_calls} LLM call(s), {r.duration_ms / 1000:.1f}s{match}  log: {r.log_path}",
+              f"plan {plan}, {r.llm_calls} LLM call(s), {r.duration_ms / 1000:.1f}s{match}  log: {r.log_path}",
               file=sys.stderr)
     return 0 if all(r.status == "ok" for r, _ in results) else 1
 
