@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -72,7 +71,7 @@ def badge(category: Category) -> str:
 def mermaid(source: str, height: int) -> None:
     # Inside st.tabs the frame starts at width 0 while its tab is hidden, and Mermaid would lay the
     # graph out at zero size. So draw only once the frame has a width.
-    components.html(
+    st.iframe(
         f"""<pre class="mermaid" style="background:#fff">{html.escape(source)}</pre>
         <p id="err" style="font:13px sans-serif;color:#b00"></p>
         <script type="module">
@@ -87,7 +86,7 @@ def mermaid(source: str, height: int) -> None:
             draw();
           }}
         </script>""",
-        height=height, scrolling=True,
+        height=height,
     )
 
 
@@ -287,7 +286,7 @@ def network(data: dict, height: int, layered: bool) -> None:  # layered=False: n
     layout = ('{ hierarchical: { direction: "LR", sortMethod: "directed", levelSeparation: 380, nodeSpacing: 30 } }'
               if layered else '{}')
     physics = 'false'  # never moves on its own
-    components.html(
+    st.iframe(  # only names/columns from the schema go in here, never LLM output
         f"""<div id="net" style="height:{height - 40}px;border:1px solid #dee2e6;border-radius:8px"></div>
         <div id="msg" style="font:13px sans-serif;color:#666;margin-top:6px"></div>
         <script src="{VIS_JS}"></script>
@@ -335,37 +334,61 @@ def llm_settings() -> str:
 
 # ---------------------------------------------------------------- sidebar: input + settings
 
-with st.sidebar:
-    st.header("Change")
-    source = st.radio("Input", ["Test case", "Paste SQL"], horizontal=True, label_visibility="collapsed")
-    expected = None
-    if source == "Test case":
-        all_cases = cases()
-        labels = {f"{c.id} · {c.category.value}": c for c in all_cases}
-        picked = labels[st.selectbox("Test case", list(labels), index=1 if len(labels) > 1 else 0)]
-        case_id, migration, expected = picked.id, picked.migration, picked.category
-        st.code(migration.strip(), language="sql")
-        if picked.notes:
-            st.caption(picked.notes)
-    else:
-        migration = st.text_area("Migration SQL", height=160,
-                                 placeholder="ALTER TABLE film ALTER COLUMN replacement_cost TYPE integer;")
-        case_id = "ui-" + hashlib.sha256(migration.encode()).hexdigest()[:8]
+st.session_state.setdefault("page", "analysis")
 
-    st.header("Settings")
-    ai_mode = st.radio(
-        "AI",
-        ["Gemini, reuse cached replies", "Gemini, always call", "Offline (fake AI)"],
-        help="Cached: the same facts as before reuse the saved reply (no API call, no quota). "
-             "Offline: a scripted reply, no API call at all. In every mode the facts come from "
-             "the real shadow test.",
-    )
-    fake = ai_mode.startswith("Offline")
-    use_cache = ai_mode.endswith("cached replies")
-    st.caption(f"AI: {'fake (offline)' if fake else llm_settings()}")
-    ok, why = db_ok()
-    st.caption("Database: " + ("🟢 connected" if ok else f"🔴 not reachable — run `make up` ({why})"))
-    run = st.button("Analyze", type="primary", width="stretch", disabled=not migration.strip() or not ok)
+
+def _go(page: str) -> None:  # runs before the rerun, so the buttons below already show the new page
+    st.session_state["page"] = page
+
+
+ok, why = db_ok()
+run = False
+runs_every, runs_fake, runs_day = False, False, "All days"
+with st.sidebar:
+    page = st.session_state["page"]
+    nav1, nav2 = st.columns(2)
+    nav1.button("🛡️ Analysis", width="stretch", type="primary" if page == "analysis" else "secondary",
+                on_click=_go, args=("analysis",))
+    nav2.button("📊 Runs", width="stretch", type="primary" if page == "runs" else "secondary",
+                on_click=_go, args=("runs",))
+
+    if page == "analysis":
+        st.header("Change")
+        source = st.radio("Input", ["Test case", "Paste SQL"], horizontal=True, label_visibility="collapsed")
+        expected = None
+        if source == "Test case":
+            all_cases = cases()
+            labels = {f"{c.id} · {c.category.value}": c for c in all_cases}
+            picked = labels[st.selectbox("Test case", list(labels), index=1 if len(labels) > 1 else 0)]
+            case_id, migration, expected = picked.id, picked.migration, picked.category
+            st.code(migration.strip(), language="sql")
+            if picked.notes:
+                st.caption(picked.notes)
+        else:
+            migration = st.text_area("Migration SQL", height=160,
+                                     placeholder="ALTER TABLE film ALTER COLUMN replacement_cost TYPE integer;")
+            case_id = "ui-" + hashlib.sha256(migration.encode()).hexdigest()[:8]
+
+        st.header("Settings")
+        ai_mode = st.radio(
+            "AI",
+            ["Gemini, reuse cached replies", "Gemini, always call", "Offline (fake AI)"],
+            help="Cached: the same facts as before reuse the saved reply (no API call, no quota). "
+                 "Offline: a scripted reply, no API call at all. In every mode the facts come from "
+                 "the real shadow test.",
+        )
+        fake = ai_mode.startswith("Offline")
+        use_cache = ai_mode.endswith("cached replies")
+        st.caption(f"AI: {'fake (offline)' if fake else llm_settings()}")
+        st.caption("Database: " + ("🟢 connected" if ok else f"🔴 not reachable — run `make up` ({why})"))
+        run = st.button("Analyze", type="primary", width="stretch", disabled=not migration.strip() or not ok)
+    else:
+        st.header("Runs")
+        runs_every = st.toggle("Count every run", value=False, help="Off: only the latest run of each case counts.")
+        runs_fake = st.toggle("Include fake-AI runs", value=False)
+        run_days = sorted((d.name for d in (ROOT / "data" / "runs").glob("*") if d.is_dir()), reverse=True)
+        runs_day = st.selectbox("Day", ["All days"] + run_days)
+        st.caption("Statistics from the run logs in `data/runs/` on this computer.")
 
 
 # ---------------------------------------------------------------- run
@@ -481,7 +504,13 @@ def render_analysis() -> None:
             st.caption("🔴 will break · 🟠 silent change · 🟣 lock risk · 🟢 connected but safe · "
                        "grey = the changed object")
         else:
-            st.write("The changed object isn't in the dependency map (e.g. a new column or a DELETE).")
+            if not result.targets:
+                st.write("The migration parser didn't recognise this statement, so there's no changed table or "
+                         "column to draw from. The result above still comes from the shadow test, which runs "
+                         "every statement.")
+            else:
+                st.write("The changed object isn't in the dependency map yet (for example a column the change "
+                         "adds), so nothing depends on it.")
 
     with tab_ai:
         st.caption("This is exactly what left this computer: the fixed instructions plus a facts message. "
@@ -528,8 +557,95 @@ def render_map() -> None:
         st.caption(MAP_HELP)
 
 
-page_analysis, page_map = st.tabs(["Analysis", "Database map"])
-with page_analysis:
-    render_analysis()
-with page_map:
-    render_map()
+def _local_time(run) -> str:
+    """Local start time from the log file name (<HHMMSS>_<case>.jsonl) and its day folder."""
+    stem = run.path.stem
+    t = f"{stem[0:2]}:{stem[2:4]}:{stem[4:6]}" if stem[:6].isdigit() else ""
+    return f"{run.day} {t}".strip()
+
+
+def render_runs(every_run: bool, include_fake: bool, day: str) -> None:
+    from datetime import date
+
+    from cia.agent import runstats
+
+    root = ROOT / "data" / "runs"
+    every = runstats.load_runs(root, day=None if day == "All days" else day, include_fake=include_fake)
+    if not every:
+        st.info("No run logs yet. Analyze a case first (here, or with `cia analyze`).")
+        return
+    runs = every if every_run else runstats.latest_per_case(every)
+    s = runstats.summarize(runs, every)
+    expected = {c.id: c.category.value for c in cases()}
+    graded = [r for r in runs if r.case in expected]
+    matched = sum(r.status == "ok" and r.category == expected[r.case] for r in graded)
+
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Runs" if every_run else "Cases", len(runs))
+    m2.metric("Finished ok", f"{s['status'].get('ok', 0)}/{len(runs)}")
+    m3.metric("Expected answer", f"{matched}/{len(graded)}" if graded else "-",
+              help="Sanity check against the test set: failed or incomplete runs count as wrong. "
+                   "The official score comes from eval/score.py.")
+    m4.metric("Safer plans passed", f"{s['plan'].get('passed', 0)}/{s['plan_cases']}" if s["plan_cases"] else "-")
+    m5.metric("API requests today", s["requests_per_day"].get(date.today().isoformat(), 0),
+              help="Requests that reached the provider today, from every run (re-runs and errors use quota too).")
+
+    g1, g2 = st.columns(2)
+    with g1:
+        st.caption("API requests per day (free quota used)")
+        per_day = s["requests_per_day"]
+        if per_day:
+            st.bar_chart(pd.DataFrame({"requests": list(per_day.values())}, index=list(per_day)))
+        else:
+            st.write("No API requests (everything came from the cache).")
+    with g2:
+        st.caption("Result category" + (" (every run)" if every_run else " (latest run per case)"))
+        cats = s["category"]
+        if cats:
+            st.bar_chart(pd.DataFrame({"cases": list(cats.values())}, index=list(cats)))
+
+    status_icon = {"ok": "✅ ok", "failed": "❌ failed", "incomplete": "⏸️ incomplete", "unfinished": "⚠️ unfinished"}
+    rows = []
+    for r in sorted(runs, key=lambda r: r.started, reverse=True):
+        exp = expected.get(r.case, "")
+        plan = {True: "✅ passed", False: "❌ failed"}.get(r.plan_verified, "-" if not r.plan_statuses else "not tested")
+        rows.append({
+            "started": _local_time(r), "case": r.case, "status": status_icon.get(r.status, r.status),
+            "category": r.category, "expected": exp,
+            "match": "" if not exp else ("✓" if r.status == "ok" and r.category == exp else "✗"),
+            "plan": plan + (f" ({len(r.plan_statuses)}×)" if r.plan_statuses else ""),
+            "API requests": r.api_requests, "cache hits": r.cache_hits,
+            "tokens in/out": f"{r.tokens_in}/{r.tokens_out}", "seconds": round(r.ms / 1000, 1),
+            "why not ok": r.error_kind,
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+    st.subheader("Timeline of one run")
+    ordered = sorted(runs, key=lambda r: r.started, reverse=True)
+    labels = [f"{r.case} · {_local_time(r)} · {r.status}" for r in ordered]
+    run = ordered[labels.index(st.selectbox("Run", labels))]
+    st.dataframe(pd.DataFrame([{
+        "time (UTC)": e.get("ts", "")[11:19], "step": e.get("event", ""),
+        "seconds": round(e["ms"] / 1000, 2) if isinstance(e.get("ms"), (int, float)) else None,
+        "details": runstats.describe(e),
+    } for e in run.events]), hide_index=True, width="stretch")
+    if not run.finished:
+        st.warning("This run has no end event: it crashed or was stopped.")
+    sent = [e for e in run.events if e.get("event") == "llm_request"]
+    with st.expander(f"What was sent to the AI in this run ({len(sent)} request(s); cache hits send nothing)"):
+        for i, e in enumerate(sent, 1):
+            st.caption(f"Request {i}")
+            for m in e.get("messages", []):
+                st.code(f"[{m.get('role')}]\n{m.get('content', '')}", language="text")
+    st.caption(f"Read from `{root.relative_to(ROOT)}` on this computer. Nothing here is sent anywhere.")
+
+
+if page == "runs":
+    st.subheader("📊 Runs")
+    render_runs(runs_every, runs_fake, runs_day)
+else:
+    page_analysis, page_map = st.tabs(["Analysis", "Database map"])
+    with page_analysis:
+        render_analysis()
+    with page_map:
+        render_map()
