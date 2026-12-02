@@ -4,7 +4,7 @@ PSQL = docker compose exec -T postgres psql -U postgres -d pagila
 # install the project as a normal package, see "Troubleshooting" in the README
 export UV_NO_EDITABLE = 1
 
-.PHONY: setup up down reset psql bigtable check test map
+.PHONY: setup up down reset psql bigtable check test map ui
 
 ## One-time: install Python deps and create .env
 setup:
@@ -41,3 +41,7 @@ map:
 
 test:
 	uv run pytest -q
+
+## Demo UI on http://127.0.0.1:8501 (local only; needs `make up`)
+ui:
+	uv run --group ui streamlit run app/streamlit_app.py

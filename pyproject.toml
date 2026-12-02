@@ -22,6 +22,9 @@ cia = "cia.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
+ui = [
+    "streamlit>=1.68.0",
+]
 
 [build-system]
 requires = ["hatchling"]
