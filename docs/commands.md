@@ -82,8 +82,13 @@ Needs `LLM_MODEL` and `GEMINI_API_KEY` in `.env` (see `.env.example`).
 | `uv run cia analyze <case> --fake` | Offline: scripted AI reply, no key or quota needed, nothing saved to results |
 | `uv run cia analyze <case> --no-cache` | Always call the AI (normally a repeated case reuses `data/llm_cache/`) |
 | `make ui` | Demo web page on http://127.0.0.1:8501 (this computer only) |
+| `uv run cia runs` | Statistics: status, categories, AI calls, tokens, time, safer-plan pass rate, API requests per day |
+| `uv run cia runs --failed` | Only cases that failed / ran out of quota, and safer plans that failed verification |
+| `uv run cia runs pagila-ex-001` | Step-by-step timeline of that case's latest run (add `--messages` to see what was sent to the AI) |
+| `uv run cia runs --all-runs --day 2026-12-02` | Count every run (not just the latest per case), only that day |
 
 Run logs (every step, and exactly what was sent to the AI): `data/runs/<date>/*.jsonl`.
+Free-quota check before a big run: the "API requests per day" lines of `cia runs`.
 
 ## Test set and tests
 

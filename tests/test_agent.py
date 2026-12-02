@@ -77,7 +77,7 @@ def test_prompt_has_no_values_or_exact_timings():
                    error='invalid input syntax for type integer: "abc"', ms=1234.5)
     prompt = pipeline.facts_prompt(facts)
     assert '"abc"' not in prompt and "<value>" in prompt
-    assert "1234" not in prompt and "1-10 s" in prompt  # timing is bucketed so the cache key is stable
+    assert "1234" not in prompt and "over the 100 ms lock threshold" in prompt  # bucketed: stable cache key
     assert "Model prediction (not a test result)" in prompt
     assert "placeholder" in prompt  # no ML model yet
 
@@ -271,3 +271,34 @@ def test_analyze_end_to_end_with_fake_llm(tmp_path):
     assert r.report.category == Category.SILENT_CHANGE
     assert "query:inventory_replacement_value" in r.report.affected
     assert (tmp_path / "results" / "full_agent.csv").is_file()
+
+
+def test_duration_bucket_only_splits_at_the_lock_threshold():
+    # ~10 ms used to flip between "under 10 ms" and "10-100 ms", changing the prompt between runs
+    assert tools.duration_bucket(9) == tools.duration_bucket(11) == tools.duration_bucket(99)
+    assert tools.duration_bucket(150) == tools.duration_bucket(1900) == tools.duration_bucket(60_000)
+    assert tools.duration_bucket(9) != tools.duration_bucket(150)
+    assert tools.duration_bucket(50, lock_ms=20) == "over the 20 ms lock threshold"
+
+
+def test_findings_order_does_not_change_the_prompt():
+    a, b = _facts(), _facts()
+    b.shadow.findings = list(reversed(b.shadow.findings))
+    assert pipeline.facts_prompt(a) == pipeline.facts_prompt(b)
+
+
+def test_rate_limit_waits_long_enough_for_a_per_minute_window(env):
+    # a real full run gave up after 2 s + 4 s inside the same minute
+    r = _run(env, FakeLLM(LLMError("rate_limit", "slow down", 429), GOOD))
+    err = [e for e in _events(env) if e["event"] == "llm_error"][0]
+    assert r.status == "ok" and err["retry_in_s"] == 20.0
+    assert pipeline._backoff("server", 1) == 2.0  # server blips keep the short wait
+
+
+def test_gemini_retry_delay_is_read_from_the_body():
+    from cia.agent.llm.openai_compat import _retry_after
+
+    e = SimpleNamespace(response=SimpleNamespace(headers={}), body=[{"error": {"details": [
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "33s"}]}}])
+    assert _retry_after(e) == 33.0
+    assert _retry_after(SimpleNamespace(response=SimpleNamespace(headers={}), body=None)) is None

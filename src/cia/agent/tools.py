@@ -12,6 +12,7 @@ import re
 from cia.lineage import LineageGraph, changed_objects
 from cia.models import Category
 from cia.shadow import ShadowResult
+from cia.shadow.runner import DEFAULT_LOCK_MS
 
 PRODUCTION_ROWS = 50_000_000  # "what if this table were production-sized?" for the ML model
 
@@ -47,12 +48,17 @@ def scrub(text: str) -> str:
     return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE] + " …"
 
 
-def duration_bucket(ms: float) -> str:
-    """Coarse timing for the prompt: exact milliseconds change every run and would defeat the cache."""
-    for limit, label in ((10, "under 10 ms"), (100, "10-100 ms"), (1000, "100 ms - 1 s"), (10_000, "1-10 s")):
-        if ms < limit:
-            return label
-    return "over 10 s"
+def duration_bucket(ms: float, lock_ms: float = DEFAULT_LOCK_MS) -> str:
+    """Timing for the prompt, as one side of the lock threshold only.
+
+    Exact milliseconds change every run and would defeat the cache. Finer buckets didn't work
+    either: a change that takes ~10 ms flipped between "under 10 ms" and "10-100 ms" from run to
+    run, changing the prompt (cache miss, possibly a different answer). The only boundary is the
+    lock threshold, the same one that decides lock_risk, so the text changes only when the
+    category could change too.
+    """
+    side = "under" if ms < lock_ms else "over"
+    return f"{side} the {lock_ms:g} ms lock threshold"
 
 
 # ---------------------------------------------------------------- 1. parse_migration
@@ -164,7 +170,9 @@ def shadow_facts(result: ShadowResult) -> list[str]:
     lines.append(f"- compared {len(result.checked)} views/queries before and after")
     if result.findings:
         lines.append("- findings:")
-        for f in result.findings:
+        # fixed order: Postgres returns locks in no particular order, which reordered these lines
+        # between runs (different prompt, cache miss)
+        for f in sorted(result.findings, key=lambda f: (-f.category.severity, f.object_name)):
             if f.category == Category.LOCK_RISK:
                 mode = result.locks.get(f.object_name, "lock")
                 detail = f"{mode} on ~{result.table_rows.get(f.object_name, 0):,} rows held past the lock threshold"

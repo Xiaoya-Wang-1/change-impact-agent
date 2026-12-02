@@ -12,10 +12,22 @@ from cia.agent.llm.base import LLMError, LLMReply, Message
 
 
 def _retry_after(e: openai.APIStatusError) -> float | None:
+    """Seconds the provider asks us to wait: the Retry-After header, or Gemini's RetryInfo
+    detail in the body ({"retryDelay": "33s"})."""
     try:
         return float(e.response.headers.get("retry-after", ""))
-    except (TypeError, ValueError):
-        return None
+    except (TypeError, ValueError, AttributeError):
+        pass
+    body = e.body[0] if isinstance(e.body, list) and e.body else e.body
+    details = body.get("error", {}).get("details", []) if isinstance(body, dict) else []
+    for d in details if isinstance(details, list) else []:
+        delay = d.get("retryDelay") if isinstance(d, dict) else None
+        if isinstance(delay, str) and delay.endswith("s"):
+            try:
+                return float(delay[:-1])
+            except ValueError:
+                pass
+    return None
 
 
 def _detail(e: openai.APIStatusError) -> str:

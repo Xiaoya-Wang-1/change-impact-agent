@@ -2,6 +2,9 @@
 
 Regex based on purpose: migrations are short DDL statements, and sqlglot's
 support for ALTER TABLE variants is patchy. Covers the common cases in our test set.
+
+Data changes count too: UPDATE targets the columns it SETs; DELETE, INSERT and TRUNCATE
+target the whole table (every reader of the table sees different rows).
 """
 
 from __future__ import annotations
@@ -17,7 +20,8 @@ _IDENT = r'"?[\w$]+"?(?:\."?[\w$]+"?)?'
 @dataclass(frozen=True)
 class ChangedObject:
     target: str  # "public.address.phone" (column) or "public.address" (table)
-    action: str  # drop_column | alter_column | rename_column | add_column | add_constraint | drop_table | rename_table | create_index | alter_table
+    action: str  # drop_column | alter_column | rename_column | add_column | add_constraint | drop_table |
+    #             rename_table | create_index | alter_table | update_column | delete_rows | insert_rows | truncate
 
 
 def _clean(name: str) -> str:
@@ -62,6 +66,13 @@ _TABLE_CLAUSES = [
 ]
 _DROP = re.compile(rf"^DROP\s+(TABLE|VIEW|MATERIALIZED\s+VIEW)\s+(?:IF\s+EXISTS\s+)?({_IDENT})", re.I)
 _INDEX = re.compile(rf"^CREATE\s+(?:UNIQUE\s+)?INDEX\b.*?\bON\s+(?:ONLY\s+)?({_IDENT})", re.I | re.S)
+# UPDATE [ONLY] table [[AS] alias] SET ... [FROM ... | WHERE ... | RETURNING ...]
+_UPDATE = re.compile(
+    rf"^UPDATE\s+(?:ONLY\s+)?({_IDENT})(?:\s+(?:AS\s+)?(?!SET\b)\"?[\w$]+\"?)?\s+SET\s+(.*?)"
+    r"(?:\s+(?:FROM|WHERE|RETURNING)\b.*)?$", re.I | re.S)
+_DELETE = re.compile(rf"^DELETE\s+FROM\s+(?:ONLY\s+)?({_IDENT})", re.I)
+_INSERT = re.compile(rf"^INSERT\s+INTO\s+({_IDENT})", re.I)
+_TRUNCATE = re.compile(r"^TRUNCATE\s+(?:TABLE\s+)?(.*?)(?:\s+(?:RESTART|CONTINUE|CASCADE|RESTRICT)\b.*)?$", re.I | re.S)
 
 
 def changed_objects(migration: str) -> list[ChangedObject]:
@@ -75,7 +86,34 @@ def changed_objects(migration: str) -> list[ChangedObject]:
             found.append(ChangedObject(_clean(m.group(2)), "drop_table"))
         elif m := _INDEX.match(stmt):
             found.append(ChangedObject(_clean(m.group(1)), "create_index"))
+        elif m := _UPDATE.match(stmt):
+            table = _clean(m.group(1))
+            columns = _set_columns(m.group(2))
+            found += [ChangedObject(f"{table}.{c}", "update_column") for c in columns] or \
+                     [ChangedObject(table, "update_column")]
+        elif m := _DELETE.match(stmt):
+            found.append(ChangedObject(_clean(m.group(1)), "delete_rows"))
+        elif m := _INSERT.match(stmt):
+            found.append(ChangedObject(_clean(m.group(1)), "insert_rows"))
+        elif m := _TRUNCATE.match(stmt):
+            for name in m.group(1).split(","):
+                name = re.sub(r"^\s*ONLY\s+", "", name, flags=re.I).strip().rstrip("*").strip()
+                if re.fullmatch(_IDENT, name):
+                    found.append(ChangedObject(_clean(name), "truncate"))
     return list(dict.fromkeys(found))  # dedupe, keep order
+
+
+def _set_columns(set_list: str) -> list[str]:
+    """Column names on the left of each assignment: 'a = 1, b = f(x, y)' or '(a, b) = (1, 2)'."""
+    columns = []
+    for part in _split_clauses(set_list):
+        left = part.split("=", 1)[0].strip()
+        names = left.strip("()").split(",") if left.startswith("(") else [left]
+        for n in names:
+            n = n.strip().replace('"', "").lower()
+            if re.fullmatch(r"[\w$]+", n):
+                columns.append(n)
+    return columns
 
 
 def _classify_clause(table: str, clause: str) -> ChangedObject:
