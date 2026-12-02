@@ -1,0 +1,12 @@
+# Local-only demo: reachable only from this computer, no usage statistics sent to Streamlit.
+[server]
+address = "127.0.0.1"
+port = 8501
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"  # hides "Deploy" and developer options
+

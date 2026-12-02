@@ -1,0 +1,13 @@
+id: pagila-xw-009
+database: pagila
+author: Xiaoya Wang
+migration: |
+  ALTER TABLE film ALTER COLUMN replacement_cost TYPE numeric(8,2);
+expected:
+  category: safe
+  affected: []
+notes: >
+  Widening numeric(5,2) to numeric(8,2) keeps every value and needs no table rewrite (1 ms). The
+  inventory report reads this column, so a dependency tool flags it, but nothing changes: the
+  overview's "connected but safe" example.
+verified: true

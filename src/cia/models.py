@@ -87,6 +87,12 @@ class ImpactReport:
     risk_score: float = 0.0  # 0-100
     explanation: str = ""
     safer_plan: str = ""
+    # Optional, filled by the full agent; baselines can leave them empty.
+    migration: str = ""  # the SQL that was analyzed
+    ml_prediction: dict | None = None  # {"actual": {...}, "production": {...}} from cia.ml.predict()
+    plan_verified: bool | None = None  # True/False = safer plan passed/failed on a shadow copy; None = not tested
+    checked: list[str] = field(default_factory=list)  # views/queries compared in the shadow test
+    limitations: list[str] = field(default_factory=list)
 
     @property
     def affected(self) -> list[str]:

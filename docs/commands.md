@@ -70,6 +70,21 @@ To view `outputs/lineage.md` with the diagram: open it in VS Code and press `Cmd
 On macOS, put `UV_NO_EDITABLE=1` in front of `uv run ...` commands (or set it once, see
 Troubleshooting). `make` commands already do this.
 
+## AI agent
+
+Needs `LLM_MODEL` and `GEMINI_API_KEY` in `.env` (see `.env.example`).
+
+| Command | What it does |
+|---|---|
+| `uv run cia analyze eval/testset/pagila-ex-002.yaml` | Full agent on one case: print the impact report |
+| `uv run cia analyze change.sql --md outputs/report.md` | Analyze a migration file, write the report to a file |
+| `uv run cia analyze --all` | Every test case → `outputs/agent/<case>.md`, results in `data/results/full_agent.csv` |
+| `uv run cia analyze <case> --fake` | Offline: scripted AI reply, no key or quota needed, nothing saved to results |
+| `uv run cia analyze <case> --no-cache` | Always call the AI (normally a repeated case reuses `data/llm_cache/`) |
+| `make ui` | Demo web page on http://127.0.0.1:8501 (this computer only) |
+
+Run logs (every step, and exactly what was sent to the AI): `data/runs/<date>/*.jsonl`.
+
 ## Test set and tests
 
 | Command | What it does |
