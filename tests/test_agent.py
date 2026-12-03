@@ -260,7 +260,9 @@ def test_report_renders_new_sections(env):
     for heading in ("**Change**", "## ML prediction (not a test result)", "## Safer migration plan",
                     "## What was checked", "**Limitations**"):
         assert heading in md
-    assert "Verified on a shadow copy" not in md  # plan_verified is None in step 1
+    assert "First-phase shadow verification" not in md
+    r.report.plan_verified = True
+    assert "**First-phase shadow verification** · passed" in render_markdown(r.report, graph, r.targets)
 
 
 # ---------------------------------------------------------------- end to end (needs `make up`)

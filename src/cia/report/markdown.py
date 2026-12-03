@@ -80,7 +80,7 @@ def render_markdown(
     ])
     if report.plan_verified is not None:
         verdict = "passed" if report.plan_verified else "failed"
-        lines.extend(["", f"**Verified on a shadow copy** · {verdict}"])
+        lines.extend(["", f"**First-phase shadow verification** · {verdict}"])
 
     if report.checked or report.limitations:
         lines.extend(["", "## What was checked", ""])

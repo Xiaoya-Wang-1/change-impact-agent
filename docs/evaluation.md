@@ -96,3 +96,34 @@ explains the observed behavior and tests the proposed first phase. For the demo,
 rewriting a large table. Use the case reports and verified plan results to explain
 what a developer can act on. The benchmark measures behavior on these cases.
 Usability and incident reduction require observations of real teams using the tool.
+
+## Reference run
+
+The local reference run used Postgres 18.7, five million rows in `rental_big`, a
+100 ms lock cutoff and Gemini `gemini-3.1-flash-lite`. The supplied training snapshot
+had 703 rows. Fourteen training rows matched held-out SQL after normalization, leaving
+689 fitted rows. Each method attempted the same 44 cases.
+
+| Method | Detected risks / 33 | False alarms / 11 | Correct category / 44 |
+| --- | ---: | ---: | ---: |
+| `lineage_only` | 20 | 8 | 13 |
+| `rules_only` | 32 | 0 | 43 |
+| `ml_only` | 15 | 4 | 20 |
+| `chatbot` | 26 | 1 | 26 |
+| `full_agent` | 33 | 0 | 44 |
+
+- The ML model produced a prediction for 32 cases and matched 9 of the 11 lock-risk
+  labels. It missed several hard failures. Its classification scores support using
+  it as advice before shadow testing.
+- Rules-only and the full agent differed on `pagila-sm-006`. The full agent's shadow
+  execution took 107 ms, just above the cutoff, and rules-only returned safe. The
+  two methods use the same classification logic and run shadow separately. The
+  difference is consistent with timing variation.
+- There were 31 plan verdicts across 33 risky cases. Thirty passed first-phase
+  verification. Two concurrent index plans could not run inside the verifier's
+  transaction. The CLUSTER case's alternative was rejected. Later steps in an
+  otherwise passing plan still require review. For example, a backfill that casts
+  to a lower numeric scale can reproduce the rounding that the initial report found.
+- At a 0.90 safe-score cutoff, the triage simulation would skip 5 of 44 shadow checks,
+  saving 2.19 of 44.44 seconds of measured shadow work (4.94%). It would miss zero
+  of the 33 expected risky cases in this sample.
