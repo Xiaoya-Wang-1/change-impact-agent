@@ -9,6 +9,7 @@ dependencies = [
     "networkx>=3.2",
     "pandas>=2.1",
     "scikit-learn>=1.4",
+    "joblib>=1.4",
     "scipy>=1.11",
     "psycopg[binary]>=3.1",
     "pyyaml>=6",
@@ -39,4 +40,4 @@ cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]  # works even if macOS hides the venv's .pth file
+pythonpath = ["src", "."]  # source package and standalone evaluation scripts

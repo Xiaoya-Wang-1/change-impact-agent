@@ -114,22 +114,20 @@ def _placeholder(table_rows: int | None, note: str) -> dict:
     return {"category": None, "probabilities": {}, "supported": False, "table_rows": table_rows, "note": note}
 
 
-def predict_risk(migration: str, production_rows: int = PRODUCTION_ROWS) -> dict:
-    """ML prediction at the real table size and at production size. Reference only, never a fact.
-
-    Uses cia.ml.predict() once Cassandra's model exists; until then a placeholder with the same
-    shape (supported=False). An error in the model never stops the analysis.
-    """
+def predict_risk(migration: str, production_rows: int = PRODUCTION_ROWS, *,
+                 dbname: str | None = None, queries_dir: str | None = "queries",
+                 graph: LineageGraph | None = None) -> dict:
+    """Get advisory predictions at the catalog size and at a hypothetical larger size."""
     try:
-        from cia.ml import predict  # type: ignore[attr-defined]
+        from cia.ml import predict
     except ImportError:
-        note = "ML model not available yet (placeholder)"
+        note = "ML dependencies are unavailable"
         return {"actual": _placeholder(None, note), "production": _placeholder(production_rows, note)}
 
     out = {}
     for scenario, rows in (("actual", None), ("production", production_rows)):
         try:
-            p = dict(predict(migration, table_rows=rows))
+            p = dict(predict(migration, table_rows=rows, dbname=dbname, queries_dir=queries_dir, graph=graph))
             p["table_rows"] = rows
             out[scenario] = p
         except Exception as e:  # noqa: BLE001 - the model is advisory; report and carry on

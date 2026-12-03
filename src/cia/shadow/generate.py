@@ -165,13 +165,18 @@ WHERE n.nspname = 'public' AND con.contype IN ('p', 'f')
 """
 
 
-def load_columns(conn: psycopg.Connection) -> tuple[list[Column], dict[str, int]]:
-    """All columns of all public tables, plus the exact row count of each table."""
+def column_metadata(conn: psycopg.Connection) -> list[Column]:
+    """Types, defaults and keys for the columns of public tables."""
     keys = {(t, a, k) for t, a, k in conn.execute(_KEYS_SQL)}
-    columns = [
+    return [
         Column(t, a, typ, nullable, has_def, (t, a, "p") in keys, (t, a, "f") in keys)
         for t, a, typ, nullable, has_def in conn.execute(_COLUMNS_SQL)
     ]
+
+
+def load_columns(conn: psycopg.Connection) -> tuple[list[Column], dict[str, int]]:
+    """All columns of all public tables, plus the exact row count of each table."""
+    columns = column_metadata(conn)
     rows = {t: conn.execute(f'SELECT count(*) FROM public."{t}"').fetchone()[0]
             for t in sorted({c.table for c in columns})}
     return columns, rows
@@ -194,6 +199,23 @@ def _features(graph, change: Change) -> dict[str, int]:
         return {"n_dependents": 0, "n_direct_dependents": 0, "max_depth": 0}
 
 
+def change_features(change: Change, column: Column | None, table_rows: int, graph) -> dict:
+    """Facts available before a migration runs. Shared with the ML predictor."""
+    return {
+        "change_type": change.change_type,
+        "from_type": change.from_type,
+        "to_type": change.to_type,
+        "from_family": type_family(change.from_type),
+        "to_family": type_family(change.to_type),
+        "table_rows": table_rows,
+        "column_nullable": int(column.nullable) if column else "",
+        "column_has_default": int(column.has_default) if column else "",
+        "in_primary_key": int(column.in_primary_key) if column else 0,
+        "in_foreign_key": int(column.in_foreign_key) if column else 0,
+        **_features(graph, change),
+    }
+
+
 def run_changes(
     changes: list[Change],
     columns: dict[tuple[str, str], Column],
@@ -209,15 +231,8 @@ def run_changes(
     for ch in changes:
         col = columns.get((ch.table, ch.column))
         row = {
-            "id": ch.id, "change_type": ch.change_type, "table_name": ch.table,
-            "column_name": ch.column, "from_type": ch.from_type, "to_type": ch.to_type,
-            "from_family": type_family(ch.from_type), "to_family": type_family(ch.to_type),
-            "table_rows": table_rows.get(ch.table, 0),
-            "column_nullable": int(col.nullable) if col else "",
-            "column_has_default": int(col.has_default) if col else "",
-            "in_primary_key": int(col.in_primary_key) if col else 0,
-            "in_foreign_key": int(col.in_foreign_key) if col else 0,
-            **_features(graph, ch),
+            "id": ch.id, "table_name": ch.table, "column_name": ch.column,
+            **change_features(ch, col, table_rows.get(ch.table, 0), graph),
             "migration": ch.migration,
         }
         try:

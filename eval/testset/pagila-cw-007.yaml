@@ -1,0 +1,11 @@
+id: pagila-cw-007
+database: pagila
+author: Cassandra Wang
+migration: |
+  ALTER TABLE public.rental_big ADD CONSTRAINT cw_inventory_positive CHECK (inventory_id > 0) NOT VALID;
+expected:
+  category: safe
+  affected: []
+notes: >
+  NOT VALID avoids the first full-table check. Existing rows can be validated separately.
+verified: true

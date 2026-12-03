@@ -38,7 +38,7 @@ class RunLog:
             f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
 
 
-def save_result(row: dict, root: str | Path = RESULTS_DIR) -> Path:
+def save_result(row: dict, root: str | Path = RESULTS_DIR, *, fields=RESULT_FIELDS) -> Path:
     """Insert or replace this case's row in data/results/<approach>.csv."""
     path = Path(root) / f"{_safe(row['approach'])}.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -46,11 +46,11 @@ def save_result(row: dict, root: str | Path = RESULTS_DIR) -> Path:
     if path.is_file():
         with path.open(newline="", encoding="utf-8") as f:
             rows = [r for r in csv.DictReader(f) if r.get("case_id") != row["case_id"]]
-    rows.append({k: row.get(k, "") for k in RESULT_FIELDS})
+    rows.append({k: row.get(k, "") for k in fields})
     rows.sort(key=lambda r: r["case_id"])
     tmp = path.with_suffix(".tmp")
     with tmp.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=RESULT_FIELDS, extrasaction="ignore")
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
     tmp.replace(path)

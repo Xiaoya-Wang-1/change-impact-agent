@@ -230,6 +230,24 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_train(args: argparse.Namespace) -> int:
+    """Fit the risk model from a CSV of shadow outcomes."""
+    from cia.ml import train
+
+    try:
+        result = train(args.input, args.out, args.testset)
+    except (OSError, ValueError) as error:
+        print(f"Training failed: {error}", file=sys.stderr)
+        return 1
+    print(f"Trained on {result['training_rows']} of {result['input_rows']} rows. "
+          f"Excluded {len(result['overlapping_rows'])} test-set overlaps and "
+          f"{result['invalid_shadow_runs']} failed shadow runs.")
+    for label, count in result["label_counts"].items():
+        print(f"  {label:14} {count}")
+    print(f"wrote {args.out}")
+    return 0
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     """Full agent: fixed tool pipeline + one LLM call -> impact report (Markdown)."""
     from pathlib import Path
@@ -392,6 +410,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lock-ms", type=float, default=100.0, help="blocking lock this long = lock_risk")
     p.add_argument("--no-copy", action="store_true", help="skip the copy (still rolled back)")
     p.set_defaults(func=cmd_generate)
+
+    p = sub.add_parser("train", help="fit the ML risk model from generated data")
+    p.add_argument("--input", default="data/training.csv")
+    p.add_argument("--out", default="data/model.joblib")
+    p.add_argument("--testset", default="eval/testset", help="held-out YAML cases to exclude from training")
+    p.set_defaults(func=cmd_train)
 
     p = sub.add_parser("analyze", help="full agent: analyze a migration and write the impact report")
     p.add_argument("path", nargs="?", help="test case YAML or .sql migration file")

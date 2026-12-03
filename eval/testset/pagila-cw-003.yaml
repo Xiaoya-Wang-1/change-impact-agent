@@ -1,0 +1,14 @@
+id: pagila-cw-003
+database: pagila
+author: Cassandra Wang
+migration: |
+  UPDATE public.payment SET amount = amount + 1 WHERE amount > 0;
+expected:
+  category: silent_change
+  affected:
+    - public.sales_by_film_category
+    - public.sales_by_store
+    - query:revenue_by_category
+notes: >
+  The revenue query and sales views still work, but they report higher totals.
+verified: true

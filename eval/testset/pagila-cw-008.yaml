@@ -1,0 +1,11 @@
+id: pagila-cw-008
+database: pagila
+author: Cassandra Wang
+migration: |
+  CREATE INDEX cw_big_return_date_idx ON public.rental_big (return_date DESC);
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  The regular index build holds a write-blocking lock while it sorts and indexes five million rows.
+verified: true

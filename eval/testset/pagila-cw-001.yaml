@@ -1,0 +1,12 @@
+id: pagila-cw-001
+database: pagila
+author: Cassandra Wang
+migration: |
+  ALTER TABLE public.film ADD CONSTRAINT cw_negative_cost CHECK (replacement_cost < 0);
+expected:
+  category: hard_break
+  affected:
+    - public.film
+notes: >
+  Existing positive replacement costs violate this immediately validated CHECK.
+verified: true
