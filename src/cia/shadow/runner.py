@@ -239,8 +239,8 @@ def run_shadow_test(
                 raise ShadowError(_lock_hint(e)) from e
             except psycopg.errors.ActiveSqlTransaction as e:
                 # e.g. CREATE INDEX CONCURRENTLY: can't run in a transaction, so we can't test it here.
-                # Concurrent builds don't block reads or writes, so we report it as safe, with a note.
-                note = f"Not testable inside a transaction ({_short(e)}); reported as safe."
+                # Keep the legacy category and expose that the migration could not be tested.
+                note = f"Not testable inside a transaction ({_short(e)})."
                 return ShadowResult(Category.SAFE, migration_ok=False, error=_short(e), note=note)
             except psycopg.Error as e:
                 duration_ms = (time.perf_counter() - start) * 1000

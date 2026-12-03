@@ -1,0 +1,11 @@
+id: pagila-cw-006
+database: pagila
+author: Cassandra Wang
+migration: |
+  CREATE INDEX cw_film_release_year_idx ON public.film (release_year);
+expected:
+  category: safe
+  affected: []
+notes: >
+  A regular index on the small Pagila film table leaves query results unchanged and builds below the lock threshold.
+verified: true

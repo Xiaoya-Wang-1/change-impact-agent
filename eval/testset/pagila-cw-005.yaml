@@ -1,0 +1,11 @@
+id: pagila-cw-005
+database: pagila
+author: Cassandra Wang
+migration: |
+  ALTER TABLE public.inventory ADD COLUMN last_audited_at timestamp with time zone;
+expected:
+  category: safe
+  affected: []
+notes: >
+  Adding a nullable column with no default leaves the existing query results unchanged.
+verified: true

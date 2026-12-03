@@ -1,0 +1,11 @@
+id: pagila-cw-009
+database: pagila
+author: Cassandra Wang
+migration: |
+  ALTER TABLE public.rental_big ALTER COLUMN staff_id TYPE numeric(8,0);
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  Converting the integer staff IDs to numeric preserves the values but rewrites the large table.
+verified: true

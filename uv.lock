@@ -94,6 +94,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
+    { name = "joblib" },
     { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "openai" },
@@ -118,6 +119,7 @@ ui = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=0.40" },
+    { name = "joblib", specifier = ">=1.4" },
     { name = "networkx", specifier = ">=3.2" },
     { name = "openai", specifier = ">=1.50" },
     { name = "pandas", specifier = ">=2.1" },

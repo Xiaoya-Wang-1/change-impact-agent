@@ -132,12 +132,14 @@ def gather_facts(migration: str, graph: LineageGraph, shadow_dbname: str, querie
               result=[{"target": d["target"], "n": len(d["dependents"])} for d in dependents])
 
     t = time.perf_counter()
-    ml = tools.predict_risk(migration)
+    ml = tools.predict_risk(migration, dbname=shadow_dbname, queries_dir=queries_dir, graph=graph)
     log.event("tool", name="predict_risk", ms=_ms(t),
               result={k: v.get("category") if v.get("supported") else "unsupported" for k, v in ml.items()})
 
     t = time.perf_counter()
     shadow = run_shadow_test(migration, dbname=shadow_dbname, queries_dir=queries_dir, lock_ms=lock_ms)
+    if not shadow.migration_ok and shadow.category == Category.SAFE:
+        raise ShadowError(shadow.note or shadow.error)
     log.event("tool", name="run_shadow_test", ms=_ms(t), result={
         "category": shadow.category.value, "migration_ok": shadow.migration_ok,
         "n_findings": len(shadow.findings), "checked": len(shadow.checked)})
@@ -207,7 +209,7 @@ def _backoff(kind: str, attempt: int) -> float:
     return 20.0 * attempt if kind == "rate_limit" else 2.0 ** attempt
 
 
-class _Caller:
+class LLMCaller:
     """One LLM call with cache, retries and logging. Counts real API calls."""
 
     def __init__(self, llm: LLMClient, cache: LLMCache, log: RunLog, skip_llm: bool,
@@ -244,7 +246,7 @@ class _Caller:
         raise AssertionError("unreachable")
 
 
-def ask_llm(messages: list[Message], caller: _Caller, log: RunLog) -> tuple[dict, list[Message]]:
+def ask_llm(messages: list[Message], caller: LLMCaller, log: RunLog) -> tuple[dict, list[Message]]:
     """Send the conversation, validate the JSON, retry once if it's invalid. Raises LLMError.
 
     Returns the data and the conversation with the accepted reply appended (for revisions).
@@ -288,7 +290,7 @@ VIEW_HINT = ("Hint: CREATE OR REPLACE VIEW cannot drop, rename or reorder view c
              "that column, so readers can switch over before anything is dropped.")
 
 
-def verify_and_revise(llm_out: dict, convo: list[Message], verifier: Verifier, caller: _Caller,
+def verify_and_revise(llm_out: dict, convo: list[Message], verifier: Verifier, caller: LLMCaller,
                       log: RunLog, hint: str = "") -> tuple[dict, list[dict], PlanCheck]:
     """Test plan_sql on the shadow copy; on failure send the summary back and let the LLM revise.
 
@@ -353,7 +355,7 @@ def build_report(facts: Facts, case_id: str, llm_out: dict | None, approach: str
         "this repository are not covered.",
     ]
     if not any(p.get("supported") for p in facts.ml.values()):
-        limitations.append("No ML prediction yet (the risk model is a placeholder).")
+        limitations.append("The risk model did not return a prediction for this migration.")
     if safer_plan and plan_check is None:
         limitations.append("The safer plan was not verified on a shadow copy.")
     elif plan_check is not None and plan_check.status != "passed":
@@ -378,7 +380,7 @@ def analyze_facts(facts: Facts, case_id: str, llm: LLMClient, cache: LLMCache, l
 
     Without a verifier no database is needed (unit tests); plan_verified then stays None.
     """
-    caller = _Caller(llm, cache, log, skip_llm, sleep)
+    caller = LLMCaller(llm, cache, log, skip_llm, sleep)
     targets = [c["target"] for c in facts.changes]
     prompt = facts_prompt(facts)
     messages: list[Message] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]

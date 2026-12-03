@@ -1,0 +1,11 @@
+id: pagila-cw-010
+database: pagila
+author: Cassandra Wang
+migration: |
+  ALTER TABLE public.rental_big ADD COLUMN cw_random_sample double precision DEFAULT random();
+expected:
+  category: lock_risk
+  affected: []
+notes: >
+  A volatile default generates a value per row, rewriting the large table while holding a blocking lock.
+verified: true

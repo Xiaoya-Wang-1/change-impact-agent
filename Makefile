@@ -8,7 +8,7 @@ export UV_NO_EDITABLE = 1
 
 ## One-time: install Python deps and create .env
 setup:
-	uv sync
+	uv sync --locked
 	@test -f .env || (cp .env.example .env && echo "created .env, add your LLM API key")
 
 ## Start Postgres with Pagila loaded (downloads Pagila the first time)

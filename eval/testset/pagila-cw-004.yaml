@@ -1,0 +1,13 @@
+id: pagila-cw-004
+database: pagila
+author: Cassandra Wang
+migration: |
+  ALTER TABLE public.film ALTER COLUMN replacement_cost TYPE numeric(5,0);
+expected:
+  category: silent_change
+  affected:
+    - public.film.replacement_cost
+    - query:inventory_replacement_value
+notes: >
+  Reducing the scale to zero rounds existing costs and changes store replacement totals.
+verified: true

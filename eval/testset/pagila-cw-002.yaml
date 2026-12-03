@@ -1,0 +1,12 @@
+id: pagila-cw-002
+database: pagila
+author: Cassandra Wang
+migration: |
+  ALTER TABLE public.payment RENAME COLUMN amount TO paid_amount;
+expected:
+  category: hard_break
+  affected:
+    - query:revenue_by_category
+notes: >
+  The migration succeeds, but the project revenue query still refers to p.amount.
+verified: true

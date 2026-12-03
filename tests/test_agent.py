@@ -11,8 +11,9 @@ from cia.agent.cache import LLMCache
 from cia.agent.llm import FakeLLM, LLMError, from_env
 from cia.agent.llm.openai_compat import _is_daily_quota
 from cia.agent.runlog import RunLog, save_result
+from cia.lineage import LineageGraph
 from cia.models import Category, Finding
-from cia.shadow import ShadowResult
+from cia.shadow import ShadowError, ShadowResult
 
 QUERIES = str(Path(__file__).parent.parent / "queries")
 MIGRATION = "ALTER TABLE film ALTER COLUMN replacement_cost TYPE integer;"
@@ -49,6 +50,13 @@ def env(tmp_path):
     return SimpleNamespace(cache=LLMCache(tmp_path / "cache"), log=RunLog("t", tmp_path / "runs"), tmp=tmp_path)
 
 
+@pytest.fixture(autouse=True)
+def no_trained_model(monkeypatch, tmp_path):
+    import cia.ml
+
+    monkeypatch.setattr(cia.ml, "MODEL_PATH", tmp_path / "missing.joblib")
+
+
 def _run(env, llm, facts=None, **kw):
     return pipeline.analyze_facts(facts or _facts(), "t", llm, env.cache, env.log, sleep=lambda s: None, **kw)
 
@@ -79,14 +87,23 @@ def test_prompt_has_no_values_or_exact_timings():
     assert '"abc"' not in prompt and "<value>" in prompt
     assert "1234" not in prompt and "over the 100 ms lock threshold" in prompt  # bucketed: stable cache key
     assert "Model prediction (not a test result)" in prompt
-    assert "placeholder" in prompt  # no ML model yet
+    assert "ML model not trained" in prompt
 
 
-def test_ml_placeholder_has_the_agreed_shape():
+def test_missing_model_has_the_agreed_shape():
     p = tools.predict_risk(MIGRATION)
     assert set(p) == {"actual", "production"}
     assert p["production"]["table_rows"] == tools.PRODUCTION_ROWS
     assert all(v["supported"] is False and v["probabilities"] == {} for v in p.values())
+
+
+def test_unperformed_shadow_test_is_a_tool_failure(env, monkeypatch):
+    monkeypatch.setattr(pipeline, "run_shadow_test", lambda *args, **kwargs: ShadowResult(
+        Category.SAFE, migration_ok=False, note="Not testable inside a transaction.",
+    ))
+    with pytest.raises(ShadowError, match="Not testable"):
+        pipeline.gather_facts("CREATE INDEX CONCURRENTLY ix ON film(title)", LineageGraph(),
+                              "shadow_test", QUERIES, 100, env.log)
 
 
 # ---------------------------------------------------------------- validation and merge rules
@@ -243,7 +260,9 @@ def test_report_renders_new_sections(env):
     for heading in ("**Change**", "## ML prediction (not a test result)", "## Safer migration plan",
                     "## What was checked", "**Limitations**"):
         assert heading in md
-    assert "Verified on a shadow copy" not in md  # plan_verified is None in step 1
+    assert "First-phase shadow verification" not in md
+    r.report.plan_verified = True
+    assert "**First-phase shadow verification** · passed" in render_markdown(r.report, graph, r.targets)
 
 
 # ---------------------------------------------------------------- end to end (needs `make up`)
