@@ -33,7 +33,7 @@ in `data/training.csv` and start with the training command. Otherwise, generate 
 uv run cia generate
 uv run cia train
 uv run cia shadow eval/testset/pagila-cw-009.yaml
-uv run cia analyze eval/testset/pagila-cw-009.yaml --fake
+uv run cia analyze eval/testset/pagila-cw-005.yaml --fake
 ```
 
 The last command checks the full local pipeline with a scripted reply. For the live Gemini

@@ -127,3 +127,8 @@ had 703 rows. Fourteen training rows matched held-out SQL after normalization, l
 - At a 0.90 safe-score cutoff, the triage simulation would skip 5 of 44 shadow checks,
   saving 2.19 of 44.44 seconds of measured shadow work (4.94%). It would miss zero
   of the 33 expected risky cases in this sample.
+
+A separate clean checkout regenerated all 703 candidates and trained successfully.
+Two of the regenerated `SET NOT NULL` changes finished below 100 ms and changed from
+`lock_risk` to `safe`. The reference scores use the original snapshot so their
+training labels can be replayed exactly.
