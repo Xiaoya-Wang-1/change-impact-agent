@@ -17,9 +17,10 @@ types and type families, table size, column nullability, default and key flags, 
 counts and depth. The shadow outcome supplies the label. The model extracts pre-migration
 metadata from Postgres and never reads a post-migration outcome to make a prediction.
 It ignores table and column names as predictors. Training excludes failed shadow runs and
-generated SQL that overlaps with a hand-written case. Normalization handles spelling,
-formatting, the default schema and names for new indexes, CHECK constraints and columns. Similar SQL
-outside these equivalences can still share patterns with the training templates.
+generated SQL that overlaps with a hand-written case. The overlap check normalizes
+formatting, the default schema and names for new indexes, CHECK constraints and columns.
+I used the generated data for a three-fold check, keeping changes to the same table and
+column in one group. The 44 hand-written cases were reserved for the comparison below.
 
 `cia.ml.predict(sql, table_rows=None)` returns a category, four class scores and a
 `supported` flag. It covers the generator's single-change DDL, including supported
@@ -88,14 +89,8 @@ can still read the available records.
   window is the entire per-case shadow check, excluding the initial database copy.
   The full agent runs the shadow check on every migration it analyzes.
 
-The full agent uses the shadow category as its final classification, so rules-only
-and the full agent can have similar classification scores. The full agent also
-explains the observed behavior and tests the proposed first phase. For the demo,
-`pagila-cw-004` shows a successful SQL statement that changes downstream results.
-`pagila-cw-007` and `pagila-cw-009` show the difference between staging a CHECK and
-rewriting a large table. Use the case reports and verified plan results to explain
-what a developer can act on. The benchmark measures behavior on these cases.
-Usability and incident reduction require observations of real teams using the tool.
+The full agent takes its category from the shadow test. It uses those findings to
+explain the impact and runs a separate check on the first phase of the proposed plan.
 
 ## Reference run
 
@@ -132,3 +127,40 @@ A separate clean checkout regenerated all 703 candidates and trained successfull
 Two of the regenerated `SET NOT NULL` changes finished below 100 ms and changed from
 `lock_risk` to `safe`. The reference scores use the original snapshot so their
 training labels can be replayed exactly.
+
+Both sets use Pagila. Usability and changes in incident rates would require observing
+developers across their own migrations.
+
+### Lock-risk example
+
+[`pagila-cw-009`](../eval/testset/pagila-cw-009.yaml) changes `staff_id` to
+`numeric(8,0)`. PostgreSQL rewrote the five-million-row table and held a lock
+that blocks reads and writes for 2,116 ms. The model also predicted `lock_risk`.
+
+The agent proposed adding a new column before backfilling and switching over.
+The verifier ran this statement on the shadow copy and passed it.
+
+```sql
+ALTER TABLE public.rental_big ADD COLUMN staff_id_new numeric(8,0);
+```
+
+The backfill and switchover need their own checks. To run the case, load Pagila
+and run `make bigtable`. The shadow command works offline. The full analysis
+uses the model and Gemini setup in the [README](../README.md#train-and-evaluate).
+
+```bash
+uv run cia shadow eval/testset/pagila-cw-009.yaml
+uv run cia analyze eval/testset/pagila-cw-009.yaml --md outputs/demo-lock-risk.md
+```
+
+### Replay the reference scores
+
+A fresh run can produce different lock timings and Gemini responses. The evaluation
+bundle contains the training snapshot in `model/training.csv` and the per-case
+results from the reference run. Unpack it and run this command from the repository root.
+
+```bash
+bundle=/path/to/unpacked-evaluation-bundle
+uv run python eval/score.py --testset "$bundle/testset" \
+  --results "$bundle/reference-run" --out outputs/reference-replay
+```

@@ -47,7 +47,8 @@ uv run python eval/score.py
 
 The runner saves per-case records in `data/results/evaluation/`. The scorer writes
 `outputs/results.csv`, case and category breakdowns, and the offline triage estimate.
-See [the evaluation protocol](docs/evaluation.md) for the baselines, scoring and resume commands.
+See [the evaluation notes](docs/evaluation.md) for the results, the lock-risk example and
+the commands to replay the reference scores.
 
 Dependency map: `make map` (whole database) or `make map OBJ=address.phone` writes
 `outputs/lineage.md` with a Mermaid diagram and a table. It renders on GitHub, and in VS Code
