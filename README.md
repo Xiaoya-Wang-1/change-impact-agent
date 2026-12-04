@@ -26,15 +26,20 @@ Connection: `postgresql://postgres:postgres@localhost:5433/pagila` (Postgres 18,
 
 ## Train and evaluate
 
-Build the model from the generated CSV. If you have the team's `training.csv` snapshot, put it
-in `data/training.csv` and start with the training command. Otherwise, generate it on Pagila.
+The repository includes the team's training data in `data/training.csv` (703 generated
+changes on Pagila). Train the model from it. Training writes `data/model.joblib`, which is not
+committed, so run it once after cloning.
 
 ```bash
-uv run cia generate
 uv run cia train
 uv run cia shadow eval/testset/pagila-cw-009.yaml
 uv run cia analyze eval/testset/pagila-cw-005.yaml --fake
 ```
+
+To rebuild the training data, run `uv run cia generate --out data/training-new.csv` and train
+with `uv run cia train --input data/training-new.csv`. The run takes a long time, because each
+change gets its own shadow test. Without `--out` it overwrites the committed file. Lock timings
+depend on the machine, so a few labels can differ from the committed snapshot.
 
 The last command checks the full local pipeline with a scripted reply. For the live Gemini
 comparison, set `LLM_MODEL=gemini-3.1-flash-lite` and your `GEMINI_API_KEY` in the local
@@ -60,6 +65,38 @@ with the "Markdown Preview Mermaid Support" extension (`Cmd+Shift+V`).
   the project as a normal package and reinstalls it whenever `src/` changes.
 - 0 tables after `make up`: loading failed on the first start. Run `make reset`.
 
+## Run the agent
+
+The agent is a fixed pipeline. The code parses the migration, finds what depends on it, gets
+the ML prediction and runs the change on a shadow copy. Then one LLM call explains these facts
+and writes a safer plan. The category always comes from the shadow test, never from the LLM or
+the ML model. The LLM sees only metadata, never row data, and never runs SQL itself.
+
+The first phase of the safer plan is checked before it is run. Only `ALTER TABLE`,
+`CREATE INDEX`, `CREATE VIEW` and `COMMENT ON` are allowed, and functions that can read files
+or open connections (`pg_*`, `lo_*`, `dblink`, ...) are rejected. The plan then runs on a shadow
+copy inside a transaction that is always rolled back. If it breaks or changes anything, the LLM
+gets the result and can revise the plan, at most twice.
+
+```bash
+uv run cia analyze eval/testset/pagila-ex-002.yaml           # one test case
+uv run cia analyze my-change.sql --md outputs/report.md      # your own migration file
+uv run cia analyze --all                                     # every case, reports in outputs/agent/
+uv run cia runs                                              # statistics from the run logs
+make ui                                                      # demo UI on http://127.0.0.1:8501
+```
+
+- **LLM settings** are in `.env`: `LLM_PROVIDER` (default `gemini`), `LLM_MODEL` and the
+  provider's API key. `--fake` uses a scripted reply and needs no key.
+- **Cache**: replies are saved in `data/llm_cache/`. The same facts reuse the saved reply, so
+  a rerun costs no API call. `--no-cache` always calls the LLM. A change to the prompt makes
+  the old replies unused.
+- **Run logs**: every run writes its steps, AI calls, tokens and time to `data/runs/<day>/`.
+  `cia runs` and the UI's Runs page summarize them.
+- **Demo UI**: Analysis shows the report, the dependency diagram, exactly what the AI saw and
+  the Markdown report. Database map shows the whole schema, or only what the change reaches,
+  colored by the result.
+
 ## Team
 
 | # | Member | Area | Initials (test case files / branches) |
@@ -76,7 +113,8 @@ with the "Markdown Preview Mermaid Support" extension (`Cmd+Shift+V`).
 | `src/cia/models.py` | **Shared data contract**: `Category`, `TestCase`, `Finding`, `ImpactReport` | everyone (discuss before changing) |
 | `src/cia/lineage/` | sqlglot + networkx dependency map, Mermaid diagram, `lineage_only` baseline | Aitong |
 | `src/cia/shadow/` | shadow DB copies, before/after query diffs, lock timing, training-data generator | Sagar |
-| `src/cia/agent/` | LLM + tools, the four AI jobs, final report | Xiaoya |
+| `src/cia/agent/` | fixed pipeline + one LLM call, LLM adapters, cache, run logs, safer-plan check | Xiaoya |
+| `app/` | Streamlit demo UI (`make ui`): analysis, database map, run statistics | Xiaoya |
 | `src/cia/ml/` | features + random forest risk model | Cassandra |
 | `src/cia/baselines/` | `chatbot`, `rules_only` (Cassandra), `lineage_only` (Aitong) | Cassandra / Aitong |
 | `src/cia/report/` | Markdown + Mermaid report | Aitong + Xiaoya |
