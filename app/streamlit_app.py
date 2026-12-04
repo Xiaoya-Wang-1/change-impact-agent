@@ -275,6 +275,7 @@ def _place_in_columns(nodes: list[dict], fks, graph, col_width: int = 290, gap: 
 
 
 VIS_JS = "https://cdn.jsdelivr.net/npm/vis-network@9.1.9/standalone/umd/vis-network.min.js"
+MAP_HEIGHT = 560  # starting height; TAB_LAYOUT_JS then stretches the map to fill the window
 MAP_HELP = "Scroll to zoom · drag the background to pan · drag a box to move it · ⤢ (bottom right) shows everything"
 
 
@@ -287,7 +288,7 @@ def network(data: dict, height: int, layered: bool) -> None:  # layered=False: n
               if layered else '{}')
     physics = 'false'  # never moves on its own
     st.iframe(  # only names/columns from the schema go in here, never LLM output
-        f"""<div id="net" style="height:{height - 40}px;border:1px solid #dee2e6;border-radius:8px"></div>
+        f"""<div id="net" style="height:calc(100vh - 40px);border:1px solid #dee2e6;border-radius:8px"></div>
         <div id="msg" style="font:13px sans-serif;color:#666;margin-top:6px"></div>
         <script src="{VIS_JS}"></script>
         <script>
@@ -308,16 +309,12 @@ def network(data: dict, height: int, layered: bool) -> None:  # layered=False: n
           }});
           const done = () => {{
             net.setOptions({{ physics: false }});
-            net.fit();
-            const box = document.getElementById("net"), s = 0.85;
-            if (net.getScale() < 0.7) {{  // too small to read: start readable at the top-left, like DBeaver
-              const xs = DATA.nodes.map(n => n.x ?? 0), ys = DATA.nodes.map(n => n.y ?? 0);
-              net.moveTo({{ scale: s, position: {{ x: Math.min(...xs) - 120 + box.clientWidth / (2 * s),
-                                                  y: Math.min(...ys) - 60 + box.clientHeight / (2 * s) }} }});
-            }}
+            net.fit();  // always start with the whole map in view; scroll to zoom in
             msg.textContent = `${{DATA.nodes.length}} objects`;  // help text is outside the frame (it wraps)
           }};
           done();
+          let t;  // the frame is resized to fit the window: lay the map out again for the new size
+          window.addEventListener("resize", () => {{ clearTimeout(t); t = setTimeout(done, 150); }});
         }}
         start();
         </script>""",
@@ -344,7 +341,15 @@ def _go(page: str) -> None:  # runs before the rerun, so the buttons below alrea
 ok, why = db_ok()
 run = False
 runs_every, runs_fake, runs_day = False, False, "All days"
+# Narrow sidebar: the two page buttons go on two rows instead of being cut to "A…" / "R…".
+SIDEBAR_CSS = """<style>
+[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
+[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+  min-width: 130px; }
+</style>"""
+
 with st.sidebar:
+    st.html(SIDEBAR_CSS)
     page = st.session_state["page"]
     nav1, nav2 = st.columns(2)
     nav1.button("🛡️ Analysis", width="stretch", type="primary" if page == "analysis" else "secondary",
@@ -358,12 +363,11 @@ with st.sidebar:
         expected = None
         if source == "Test case":
             all_cases = cases()
-            labels = {f"{c.id} · {c.category.value}": c for c in all_cases}
-            picked = labels[st.selectbox("Test case", list(labels), index=1 if len(labels) > 1 else 0)]
+            by_id = {c.id: c for c in all_cases}  # only the id in the box, so it fits a narrow sidebar
+            picked = by_id[st.selectbox("Test case", list(by_id), index=1 if len(by_id) > 1 else 0)]
             case_id, migration, expected = picked.id, picked.migration, picked.category
-            st.code(migration.strip(), language="sql")
-            if picked.notes:
-                st.caption(picked.notes)
+            st.code(migration.strip(), language="sql", wrap_lines=True)
+            st.caption(f"Expected: `{picked.category.value}`" + (f" · {picked.notes}" if picked.notes else ""))
         else:
             migration = st.text_area("Migration SQL", height=160,
                                      placeholder="ALTER TABLE film ALTER COLUMN replacement_cost TYPE integer;")
@@ -412,6 +416,7 @@ if run:
                 results_dir=None,  # demo runs never reach the scorer
             )
         st.session_state["result"] = (result, expected)
+        st.session_state["jump"] = st.session_state.get("jump", 0) + 1
 
 
 def render_analysis() -> None:
@@ -546,15 +551,133 @@ def render_map() -> None:
         "Show which views and queries read each table (blue dashed lines)", value=False)
     if only_change:
         data = er_data(schema, analysis.report, analysis.targets)
-        network(data, height=560, layered=False)
+        network(data, height=MAP_HEIGHT, layered=False)
         st.caption("🔴 will break · 🟠 silent change · 🟣 lock risk · 🟢 connected but safe · "
                    "thick border = the changed table · ▶ = the changed column")
         st.caption(MAP_HELP)
     else:
-        network(er_data(schema, show_reads=show_reads), height=820, layered=False)
+        network(er_data(schema, show_reads=show_reads), height=MAP_HEIGHT, layered=False)
         st.caption("🔑 primary key · 🔗 foreign key · grey line = foreign key · grey box = table · "
                    "blue rounded = view · orange dashed = project query")
         st.caption(MAP_HELP)
+
+
+# Page layout that has to happen in the browser (tab switches don't rerun Python):
+# - less empty space at the top: Streamlit's toolbar is see-through (its buttons sit left and
+#   right of the tabs), and the page starts closer to the top;
+# - both tab bars (Analysis / Database map, and Report / Dependency diagram / ...) stay pinned at
+#   the top while the page scrolls;
+# - clicking Analysis, or a tab in the row below it (Report, Dependency diagram, ...), scrolls the
+#   title away, so both tab rows sit at the top and the tab's content starts right under them;
+# - Database map is a fixed page: the title is hidden, the page doesn't scroll, and the map
+#   fills the window below the toggles (the legend lines stay under it).
+# Fixed script: no user or AI input goes in here.
+TAB_LAYOUT_JS = """<script>
+{  // own block: both scripts run in the same page, so their names must not clash
+const W = window.parent, D = W.document;
+const TOP = 0, BAR = 40, PAD = 40;  // tab bar pinned at the very top; one tab bar; page top padding
+if (!W.__ciaTabLayout) {
+  W.__ciaTabLayout = true;
+  const css = D.createElement("style");
+  const bg = W.getComputedStyle(D.querySelector(".stApp") || D.body).backgroundColor;
+  css.textContent = `
+    [data-testid="stHeader"] { background: transparent; }
+    /* the toolbar covers the top of the page (and the pinned tab bar): let clicks through it,
+       except on its own buttons and links */
+    [data-testid="stHeader"], [data-testid="stHeader"] * { pointer-events: none !important; }
+    [data-testid="stHeader"] button, [data-testid="stHeader"] button *,
+    [data-testid="stHeader"] a, [data-testid="stHeader"] a * { pointer-events: auto !important; }
+    [data-testid="stMainBlockContainer"] { padding-top: ${PAD}px; padding-bottom: 48px; }
+    [data-testid="stTabs"] [role="tablist"] {
+      position: sticky; top: ${TOP}px; z-index: 990; background: ${bg}; }
+    [data-testid="stTabs"] [role="tabpanel"] [data-testid="stTabs"] [role="tablist"] {
+      top: ${TOP + BAR}px; z-index: 980; }
+    /* a short tab (Dependency diagram, Markdown) still fills the screen under both tab rows,
+       so the page can scroll far enough to put the rows at the top */
+    [data-testid="stTabs"] [role="tabpanel"] [data-testid="stTabs"] [role="tabpanel"] {
+      min-height: calc(100vh - ${TOP + 2 * BAR}px); }
+    .cia-map-page [data-testid="stMain"] { overflow: hidden; }
+    .cia-map-page [data-testid="stMainBlockContainer"] { padding-top: 12px; padding-bottom: 0; }
+    .cia-map-page .cia-title { display: none; }`;
+  D.head.appendChild(css);
+
+  const main = () => D.querySelector('[data-testid="stMain"]');
+  const pageTabs = () => main() && main().querySelector('[data-testid="stTabs"]');
+
+  function mapPage() {  // on the Database map tab: no title, no page scrolling
+    const tabs = pageTabs();
+    const sel = tabs && tabs.querySelector('[role="tablist"] [role="tab"][aria-selected="true"]');
+    const on = !!sel && sel.textContent.trim() === "Database map";
+    let e = tabs;  // everything above the tabs (the title and its caption)
+    while (e && e.parentElement && !e.parentElement.matches('[data-testid="stVerticalBlock"]')) e = e.parentElement;
+    for (let p = e && e.previousElementSibling; p; p = p.previousElementSibling) p.classList.add("cia-title");
+    if (on !== D.body.classList.contains("cia-map-page")) {
+      D.body.classList.toggle("cia-map-page", on);
+      if (on) main().scrollTop = 0;
+    }
+    return on;
+  }
+
+  D.addEventListener("click", (e) => {
+    const tab = e.target.closest && e.target.closest('[role="tab"]');
+    const tabs = tab && tab.closest('[data-testid="stTabs"]');
+    if (!tabs || !main()) return;
+    const nested = tabs !== pageTabs();
+    setTimeout(() => {  // measured after the switch: the new tab can be shorter or taller
+      if (!nested && mapPage()) { fitMap(); return; }
+      const offset = tabs.getBoundingClientRect().top - (nested ? TOP + BAR : TOP);
+      main().scrollTo({ top: main().scrollTop + offset, behavior: "smooth" });  // both rows end up at the top
+    }, 30);
+  }, true);
+
+  function fitMap() {  // map height = window - everything above it - the legend lines below it
+    if (!mapPage()) return;
+    for (const f of D.querySelectorAll('iframe')) {
+      let net;
+      try { net = f.contentDocument && f.contentDocument.getElementById("net"); } catch (_) {}
+      const panel = f.closest('[role="tabpanel"]'), box = f.closest('[data-testid="stElementContainer"]');
+      if (!net || !panel || !box || f.offsetParent === null) continue;
+      const br = box.getBoundingClientRect();
+      const last = Math.max(...[...panel.querySelectorAll('[data-testid="stElementContainer"]')]
+        .map(e => e.getBoundingClientRect().bottom));
+      const h = Math.max(320, Math.floor(W.innerHeight - br.top - (last - br.bottom) - 20));
+      if (Math.abs(br.height - h) > 2) {  // the wrapper is a flex item sized by flex-basis
+        box.style.flex = `0 0 ${h}px`;
+        box.style.height = f.style.height = h + "px";
+      }
+    }
+  }
+  W.setInterval(fitMap, 300);  // also catches a new map frame after a toggle reruns the page
+}
+}
+</script>"""
+
+
+# After a new analysis: open Analysis > Report and scroll the title away, so the report is at the
+# top of the window (even if you pressed Analyze while looking at the Database map).
+JUMP_TO_REPORT_JS = """<script>
+{  // own block: both scripts run in the same page, so their names must not clash
+const W = window.parent, D = W.document, RUN = __RUN__;
+if (W.__ciaJump !== RUN) {
+  W.__ciaJump = RUN;
+  const tab = (name) => [...D.querySelectorAll('[role="tab"]')].find(t => t.textContent.trim() === name);
+  let tries = 0;
+  const go = () => {
+    const a = tab("Analysis"), r = tab("Report");
+    if (!a || !r) { if (++tries < 40) setTimeout(go, 100); return; }
+    if (a.getAttribute("aria-selected") !== "true") a.click();
+    setTimeout(() => {
+      if (r.getAttribute("aria-selected") !== "true") r.click();
+      const main = D.querySelector('[data-testid="stMain"]');
+      const tabs = main && main.querySelector('[data-testid="stTabs"]');
+      if (tabs) setTimeout(() => main.scrollTo({ top: main.scrollTop + tabs.getBoundingClientRect().top,
+                                                 behavior: "smooth" }), 120);
+    }, 120);
+  };
+  go();
+}
+}
+</script>"""
 
 
 def _local_time(run) -> str:
@@ -649,3 +772,7 @@ else:
         render_analysis()
     with page_map:
         render_map()
+    st.html(TAB_LAYOUT_JS, unsafe_allow_javascript=True)  # fixed script, no user or AI input
+    if run and "jump" in st.session_state:  # only a counter goes in, so each new analysis jumps once
+        st.html(JUMP_TO_REPORT_JS.replace("__RUN__", str(int(st.session_state["jump"]))),
+                unsafe_allow_javascript=True)

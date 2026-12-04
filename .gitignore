@@ -14,7 +14,9 @@ dist/
 # Downloaded / generated data (rebuilt by `make up` / scripts)
 db/init/01_pagila_schema.sql
 db/init/02_pagila_data.sql
-data/
+data/*
+# ...except the team's training data, so `cia train` works without the long `cia generate`
+!data/training.csv
 outputs/
 
 # OS / editors
