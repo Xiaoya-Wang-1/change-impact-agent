@@ -547,8 +547,12 @@ def render_map() -> None:
              "Only the changed table and the objects it reaches, colored by the analysis.",
     )
     schema = db_schema()
-    show_reads = True if only_change else st.toggle(
-        "Show which views and queries read each table (blue dashed lines)", value=False)
+    reads_label = "Show which views and queries read each table (blue dashed lines)"
+    if only_change:  # still shown (locked on), so the map keeps its size when you switch
+        show_reads = st.toggle(reads_label, value=True, disabled=True, key="show_reads_change",
+                               help="Always on in the change's diagram.")
+    else:
+        show_reads = st.toggle(reads_label, value=False, key="show_reads")
     if only_change:
         data = er_data(schema, analysis.report, analysis.targets)
         network(data, height=MAP_HEIGHT, layered=False)
@@ -598,7 +602,11 @@ if (!W.__ciaTabLayout) {
       min-height: calc(100vh - ${TOP + 2 * BAR}px); }
     .cia-map-page [data-testid="stMain"] { overflow: hidden; }
     .cia-map-page [data-testid="stMainBlockContainer"] { padding-top: 12px; padding-bottom: 0; }
-    .cia-map-page .cia-title { display: none; }`;
+    .cia-map-page .cia-title { display: none; }
+    /* map frame height, computed by fitMap(); a new frame (after a toggle) gets it right away */
+    .cia-map-page [role="tabpanel"] [data-testid="stElementContainer"]:has(> [data-testid="stIFrame"]) {
+      flex: 0 0 var(--cia-map-h, 560px) !important; height: var(--cia-map-h, 560px) !important; }
+    .cia-map-page [role="tabpanel"] [data-testid="stIFrame"] { height: var(--cia-map-h, 560px) !important; }`;
   D.head.appendChild(css);
 
   const main = () => D.querySelector('[data-testid="stMain"]');
@@ -641,10 +649,8 @@ if (!W.__ciaTabLayout) {
       const last = Math.max(...[...panel.querySelectorAll('[data-testid="stElementContainer"]')]
         .map(e => e.getBoundingClientRect().bottom));
       const h = Math.max(320, Math.floor(W.innerHeight - br.top - (last - br.bottom) - 20));
-      if (Math.abs(br.height - h) > 2) {  // the wrapper is a flex item sized by flex-basis
-        box.style.flex = `0 0 ${h}px`;
-        box.style.height = f.style.height = h + "px";
-      }
+      const cur = parseFloat(D.body.style.getPropertyValue("--cia-map-h")) || 0;
+      if (Math.abs(cur - h) > 2) D.body.style.setProperty("--cia-map-h", h + "px");
     }
   }
   W.setInterval(fitMap, 300);  // also catches a new map frame after a toggle reruns the page
