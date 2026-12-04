@@ -55,9 +55,12 @@ Rules:
 5. risk_score: an integer. For silent_change choose 40-90 by how harmful the change is
    (e.g. rounding money is worse than a column that no report uses). For other categories use
    safe=0, lock_risk=50, hard_break=100.
-6. If the model prediction disagrees with the shadow test, explain why in disagreement_note
-   (e.g. our test tables are small, so a lock that is short here can be long in production).
-   Otherwise leave it empty.
+6. The model prediction gives no reasons: never guess why the model predicted something.
+   Fill disagreement_note only in these cases, in at most two sentences, otherwise leave it empty:
+   - the prediction's category differs from the shadow test: say the shadow test result is used;
+   - the prediction changes with table size (e.g. safe at the current size but lock_risk at
+     50,000,000 rows): say the change may block a production-size table, because our test
+     tables are small.
 7. plan_sql: the SQL statements of the FIRST phase of your safer plan, the part that can run right
    now without breaking or changing anything that exists (e.g. ADD COLUMN, CREATE INDEX,
    ADD CONSTRAINT ... NOT VALID, VALIDATE CONSTRAINT, CREATE VIEW). Only ALTER TABLE, CREATE INDEX,
