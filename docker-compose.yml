@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:18   # current Pagila needs 18 (uses uuidv7())
+    image: postgres:18   # Postgres 18; Pagila is pinned to v3.1.0 in scripts/fetch_pagila.sh
     container_name: cia-postgres
     init: true   # looks after stray health-check processes, so Postgres doesn't restart
     environment:

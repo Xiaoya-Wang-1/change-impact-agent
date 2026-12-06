@@ -10,12 +10,12 @@ You need Docker with Compose v2 (Docker Desktop or a running Colima Docker conte
 [uv](https://docs.astral.sh/uv/getting-started/installation/), Python 3.11 or newer, GNU Make,
 Bash and curl. Python 3.13 was used for the evaluation. The Python dependencies, test group
 and optional Streamlit group are listed in [pyproject.toml](pyproject.toml).
-[uv.lock](uv.lock) pins the full Python dependency tree.
+[uv.lock](uv.lock) pins the full Python dependency tree. [requirements.txt](requirements.txt) lists the same dependencies for pip.
 
 ```bash
 make setup      # install Python deps, create .env (add your LLM API key there)
 make up         # start Postgres with Pagila loaded, on localhost:5433
-make check      # should print 15+ tables and 7 views
+make check      # should print 22 tables and 7 views (23 after make bigtable)
 make bigtable   # required for lock cases and the held-out evaluation
 make test       # unit and database tests
 ```
