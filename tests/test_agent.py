@@ -90,6 +90,19 @@ def test_prompt_has_no_values_or_exact_timings():
     assert "ML model not trained" in prompt
 
 
+def test_prompt_lists_changed_table_columns_with_types():
+    graph = LineageGraph.build({"public": {"film": {"film_id": "integer", "replacement_cost": "numeric(5,2)"},
+                                           "actor": {"actor_id": "integer"}}})
+    tables = tools.table_columns(graph, ["film.replacement_cost", "public.film", "new_table"])
+    assert tables == {"public.film": [("film_id", "integer"), ("replacement_cost", "numeric(5,2)")]}
+    facts = _facts()
+    facts.tables = tables
+    prompt = pipeline.facts_prompt(facts)
+    assert "Columns of public.film (name and type, before the change):" in prompt
+    assert "- replacement_cost numeric(5,2)" in prompt and "actor" not in prompt
+    assert "Columns of" not in pipeline.facts_prompt(_facts())  # no table known: section left out
+
+
 def test_missing_model_has_the_agreed_shape():
     p = tools.predict_risk(MIGRATION)
     assert set(p) == {"actual", "production"}

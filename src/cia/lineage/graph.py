@@ -78,7 +78,8 @@ class LineageGraph:
         self.g.add_node(name, kind=kind)
         for col in columns:
             col_node = f"{name}.{col}".lower()
-            self.g.add_node(col_node, kind="column", relation=name)
+            typ = columns.get(col) if isinstance(columns, dict) else None
+            self.g.add_node(col_node, kind="column", relation=name, **({"type": typ} if typ else {}))
             self.g.add_edge(name, col_node, rel="contains", weight=0)
 
     def _add_reader(self, name: str, kind: str, sql: str, schema: Schema) -> None:

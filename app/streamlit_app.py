@@ -416,7 +416,296 @@ if run:
                 results_dir=None,  # demo runs never reach the scorer
             )
         st.session_state["result"] = (result, expected)
+        st.session_state["ai_used"] = (
+            "offline fake AI (scripted reply, no API)" if fake
+            else f"{os.getenv('LLM_PROVIDER', 'gemini').capitalize()} `{os.getenv('LLM_MODEL', '')}`")
         st.session_state["jump"] = st.session_state.get("jump", 0) + 1
+
+
+def _short_name(name: str) -> str:
+    """`public.film_list` -> `film_list`, `query:revenue` -> `revenue`."""
+    return name.removeprefix("public.").removeprefix("query:")
+
+
+# Pagila's built-in views carry no COMMENT in the database, so describe them here.
+VIEW_TEXT = {
+    "public.actor_info": "each actor and the films they appear in, by category",
+    "public.customer_list": "customers with address, city, country, phone and store",
+    "public.film_list": "films with category, price, length, rating and actors",
+    "public.nicer_but_slower_film_list": "same as film_list, with actor names in proper case",
+    "public.rental_by_category": "total rental revenue per film category",
+    "public.sales_by_film_category": "total sales per film category",
+    "public.sales_by_store": "total sales per store, with its city, country and manager",
+    "public.staff_list": "staff with address, city, country, phone and store",
+}
+EFFECT_TEXT = {
+    Category.HARD_BREAK: "Stops working",
+    Category.SILENT_CHANGE: "Still runs, but returns different data",
+    Category.LOCK_RISK: "Blocked while the change runs",
+    Category.SAFE: "No problem",
+}
+DEP_EFFECT = {
+    Category.HARD_BREAK: "stops working",
+    Category.SILENT_CHANGE: "returns different data",
+    Category.LOCK_RISK: "waits during the change",
+    Category.SAFE: "no problem",
+}
+OWN_EFFECT = {
+    Category.HARD_BREAK: "Breaks",
+    Category.SILENT_CHANGE: "Its data changes",
+    Category.LOCK_RISK: "Locked during the change",
+    Category.SAFE: "No problem",
+}
+ICON_TEXT = [  # legend under the "What is affected" table
+    ("🔴", "breaks"), ("🟠", "data quietly changes"), ("🟣", "table gets locked"), ("🟢", "no problem"),
+    ("✏️", "changed, nothing reads it"), ("🔗", "not changed, but used by something that broke"),
+]
+VERDICT_TEXT = {
+    Category.HARD_BREAK: "Something that depends on this change will fail with an error.",
+    Category.SILENT_CHANGE: "No errors, but some results will quietly be different.",
+    Category.LOCK_RISK: "It works, but it locks a big table while it runs, so other work waits.",
+    Category.SAFE: "Nothing that depends on this change breaks or changes.",
+}
+
+
+def _changed(result) -> set[str]:
+    out = set()
+    for t in result.targets:
+        try:
+            out.add(result.graph.resolve(t))
+        except (AttributeError, KeyError):
+            pass
+    return out
+
+
+def _kind_of(result, name: str) -> str:
+    if name.startswith("query:"):
+        return "query"
+    try:
+        return result.graph.g.nodes[name].get("kind", "object")
+    except (AttributeError, KeyError):
+        return "object"
+
+
+def _display_name(result, name: str) -> str:
+    """Project SQL files show as their file path; database objects without the schema."""
+    if _kind_of(result, name) == "query":
+        return f"queries/{_short_name(name)}.sql"
+    return _short_name(name)
+
+
+def _dependent_label(result, name: str) -> str:
+    """Where the object lives and what it shows, as HTML."""
+    kind = _kind_of(result, name)
+    if kind == "query":
+        try:
+            sql = result.graph.g.nodes[name].get("sql") or ""
+        except (AttributeError, KeyError):
+            sql = ""
+        what = next((ln.strip("- ").strip() for ln in sql.splitlines() if ln.strip().startswith("--")),
+                    "").removeprefix("Report:").strip()
+        where = "a report file in this project, not in the database"
+    else:
+        what, where = VIEW_TEXT.get(name, ""), "a view in the database"
+    return (f"<b>{_html(_display_name(result, name))}</b> ({where})"
+            + (f": {_html(what)}" if what else ""))
+
+
+def _tables_read(result, name: str) -> set[str]:
+    """Base tables a view/report reads columns from."""
+    try:
+        rels = {c.rsplit(".", 1)[0] for c in result.graph.reads(name)}
+    except (AttributeError, KeyError):
+        return set()
+    return {r for r in rels if _kind_of(result, r) == "table"}
+
+
+def _happened(result, f) -> str:
+    """What the test saw, in one plain line (HTML). Evidence formats come from cia.shadow.runner."""
+    import re
+    ev, cat, name = f.evidence or "", f.category, f.object_name
+    kind = _kind_of(result, name)
+    if kind in ("query", "view", "materialized_view"):
+        if cat == Category.HARD_BREAK:
+            err = re.sub(r"\b\w+\.(\w+)", r"\1", ev.removeprefix("fails after the change: "))
+            return "Error: " + _html(err)
+        if cat == Category.SILENT_CHANGE:
+            m = re.match(r"results differ: (\d+) of (\d+) rows", ev)
+            word = "Report" if kind == "query" else "View"
+            return f"{word} results change: {m[1]} of {m[2]} rows are different" if m else _html(ev)
+        return "Has to wait while the table is locked"
+    if cat == Category.SILENT_CHANGE:
+        m = re.search(r"\((\d+) rows\)", ev)
+        col = _html(f"`{name.rpartition('.')[2]}`") if kind == "column" else "this table"
+        return f"Values in {col} change" + (f" ({m[1]} rows)" if m else "")
+    if cat == Category.LOCK_RISK:
+        m = re.search(r"held for (\d+) ms on ~([\d,]+) rows \(blocks (.+)\)", ev)
+        return (f"Table locked for about {int(m[1]) / 1000:.1f} s: {m[3]} on ~{m[2]} rows wait"
+                if m else _html(ev))
+    return _html(ev or OWN_EFFECT[cat])
+
+
+def _render_impact(result, report) -> None:
+    """One row per table: the changed table first, then the tables linked to it, with test results."""
+    targets = sorted(_changed(result))
+    by_name = {f.object_name: f for f in report.findings}
+    order = {Category.HARD_BREAK: 0, Category.SILENT_CHANGE: 1, Category.LOCK_RISK: 2, Category.SAFE: 3}
+
+    # changed table -> changed columns ([] = the whole table)
+    changed: dict[str, list[str]] = {}
+    for t in targets:
+        if _kind_of(result, t) == "column":
+            table, _, col = t.rpartition(".")
+            changed.setdefault(table, []).append(col)
+        else:
+            changed.setdefault(t, [])
+
+    # every view/report that depends on the change
+    deps: set[str] = set()
+    for t in targets:
+        try:
+            deps |= {i.name for i in result.graph.downstream(t)}
+        except (AttributeError, KeyError):
+            pass
+    deps |= {f.object_name for f in report.findings
+             if _kind_of(result, f.object_name) in ("view", "query", "materialized_view")}
+
+    def dep_category(d):
+        f = by_name.get(d)
+        return f.category if f is not None else None
+
+    def dep_line(d, named: bool) -> str:
+        f = by_name.get(d)
+        tag = f" <span style='color:grey;font-size:0.9em'>· {_html(_display_name(result, d))}</span>" if named else ""
+        if f is not None and f.category != Category.SAFE:
+            return f"{BADGE[f.category][0]} {_happened(result, f)}{tag}"
+        if d in report.checked or f is not None:
+            return f"🟢 Results stay the same{tag}"
+        return f"⚪ Not compared{tag}"
+
+    deps_sorted = sorted(deps, key=lambda d: (order.get(dep_category(d), 4), d))
+    try:
+        fks = db_schema()["fks"]
+    except Exception:  # noqa: BLE001 - the report still works without foreign keys
+        fks = []
+
+    rows = []
+
+    def row(icon, table, connection, test):
+        rows.append(f"<tr><td>{icon}</td><td><b>{_html(_short_name(table))}</b></td>"
+                    f"<td>{connection}</td><td>{test}</td></tr>")
+
+    # 1. the changed tables
+    for table, cols in changed.items():
+        word = "view" if _kind_of(result, table) == "view" else "table"
+        connection = f"<b>The {word} you changed</b>"
+        if cols:
+            connection += " (column " + ", ".join(_html(f"`{c}`") for c in cols) + ")"
+        items = []
+        own = [by_name[n] for n in [table] + [f"{table}.{c}" for c in cols] if n in by_name]
+        for f in own:
+            items.append(f"{BADGE[f.category][0]} {_happened(result, f)}")
+        mine = [d for d in deps_sorted if table in _tables_read(result, d) or not _tables_read(result, d)]
+        if mine:
+            connection += "<br>Read by: " + "; ".join(_dependent_label(result, d) for d in mine)
+            items += [dep_line(d, named=len(mine) > 1) for d in mine]
+        else:
+            connection += "<br>No view or report reads it."
+        cats = [f.category for f in own] + [c for c in map(dep_category, mine) if c]
+        worst = min(cats, key=lambda c: order[c]) if cats else None
+        icon = BADGE[worst][0] if worst and worst != Category.SAFE else "🟢" if cats else "✏️"
+        row(icon, table, connection, "<br>".join(items) or "—")
+
+    # 2. tables linked to a changed table: by foreign key, or read together by the same view/report
+    related: dict[str, dict] = {}
+    for ct, cc, ft, fc in fks:
+        for here, here_col, other in ((ct, cc, ft), (ft, fc, ct)):
+            if here in changed and other not in changed:
+                cols = changed[here]
+                info = related.setdefault(other, {"fk": [], "deps": []})
+                info["fk"].append((f"`{_short_name(ct)}.{cc}` → `{_short_name(ft)}.{fc}`",
+                                   bool(cols) and here_col in cols, here))
+    for d in deps_sorted:
+        tables = _tables_read(result, d)
+        for other in tables - set(changed):
+            if tables & set(changed):
+                related.setdefault(other, {"fk": [], "deps": []})["deps"].append(d)
+
+    def rel_key(item):
+        name, info = item
+        cats = [c for c in map(dep_category, info["deps"]) if c]
+        return (min((order[c] for c in cats), default=4), not info["deps"], name)
+
+    def bad(d) -> bool:
+        f = by_name.get(d)
+        return f is not None and f.category != Category.SAFE
+
+    quiet = []  # linked, but nothing happened through them
+    for other, info in sorted(related.items(), key=rel_key):
+        bad_deps = [d for d in info["deps"] if bad(d)]
+        key_hits = [(link, here) for link, uses_changed, here in info["fk"] if uses_changed]
+        if not bad_deps and not key_hits:
+            quiet.append(other)
+            continue
+        connection, test = [], ["Not changed itself."]
+        for link, here in key_hits:
+            connection.append(f"Foreign key {_html(link)}")
+            test.append("⚠️ This foreign key uses the column you changed.")
+        for d in bad_deps:
+            with_ = ", ".join(_html(f"`{_short_name(t)}`") for t in sorted(_tables_read(result, d) & set(changed)))
+            connection.append(f"Read together with {with_} by <b>{_html(_display_name(result, d))}</b>")
+            problem = {Category.HARD_BREAK: "fails", Category.SILENT_CHANGE: "gives different results",
+                       Category.LOCK_RISK: "has to wait"}[by_name[d].category]
+            test.append(f"{BADGE[by_name[d].category][0]} <b>{_html(_display_name(result, d))}</b> {problem}")
+        row("🔗", other, "<br>".join(connection), "<br>".join(dict.fromkeys(test)))
+
+    st.markdown(
+        "<table style='width:100%;table-layout:fixed'><colgroup><col style='width:5%'>"
+        "<col style='width:17%'><col style='width:39%'><col style='width:39%'></colgroup>"
+        "<tr><th></th><th>Table</th><th>How it is connected to your change</th>"
+        "<th>What happened in the test</th></tr>" + "".join(rows) + "</table>", unsafe_allow_html=True)
+    used = "".join(r.split("</td>", 1)[0] for r in rows)
+    legend = [f"{icon} {text}" for icon, text in ICON_TEXT if icon in used]
+    st.caption(" · ".join(legend))
+    if quiet:
+        names = ", ".join(f"`{_short_name(t)}`" for t in quiet)
+        note = (" Writes to them that check a foreign key may wait while the table is locked."
+                if report.category == Category.LOCK_RISK else "")
+        st.markdown(f"Connected to the changed table (by a foreign key or a view that reads both), "
+                    f"but not affected: {names}.{note}")
+
+
+def _sql_block(statements) -> str:
+    return "\n".join(stmt.strip().rstrip(";") + ";" for stmt in statements if stmt.strip())
+
+
+def _html(text: str) -> str:
+    """Escape for an HTML cell; `code` spans become <code>."""
+    import html
+    import re
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(str(text)).replace("\n", " "))
+
+
+def _ml_lines(report) -> list[str]:
+    """Plain-language lines for the ML model's guess."""
+    lines, differs = [], False
+    for p in report.ml_prediction.values():
+        size = "this table as it is now" if p.get("table_rows") is None else f"the same table with {p['table_rows']:,} rows"
+        if not p.get("supported"):
+            lines.append(f"- For {size}: no guess (this kind of change is not covered by the model).")
+            continue
+        conf = max((p.get("probabilities") or {}).values(), default=0.0)
+        cat = p.get("category")
+        try:
+            cat = Category(getattr(cat, "value", cat))
+            guess = f"{BADGE[cat][0]} {BADGE[cat][1]}"
+            differs |= p.get("table_rows") is None and cat != report.category
+        except ValueError:
+            guess = str(cat)
+        lines.append(f"- For {size}: **{guess}** ({conf:.0%} sure)")
+    if differs:
+        lines.append("\nThe model's guess differs from the real test, so the test result is used.")
+    return lines
 
 
 def render_analysis() -> None:
@@ -430,70 +719,68 @@ def render_analysis() -> None:
     if report is None:
         return
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Risk score (0-100)", f"{report.risk_score:g}")  # short value: no "…" in narrow columns
-    c2.metric("Affected objects", len(report.affected))
-    c3.metric("AI calls", result.llm_calls, help="0 = reused a cached reply")
-    c4.metric("Time", f"{result.duration_ms / 1000:.1f} s")
-    st.markdown(f"**Result** · {badge(report.category)} &nbsp;·&nbsp; **Status** · {STATUS[result.status]}")
+    icon, label = BADGE[report.category]
+    affected = [f for f in report.findings if f.category != Category.SAFE]
+    verdict = (f"#### {icon} Result: {label.capitalize()}\n"
+               f"{VERDICT_TEXT[report.category]}  \n"
+               f"Affected objects: **{len(affected)}** · Risk score: **{report.risk_score:g}/100**")
+    {Category.HARD_BREAK: st.error, Category.SILENT_CHANGE: st.warning,
+     Category.LOCK_RISK: st.warning, Category.SAFE: st.success}[report.category](verdict)
+    facts = [f"**How it was checked:** the change was run on a throw-away copy of the database, and "
+             f"{len(report.checked)} views/queries were compared before and after"]
     if expected is not None:
-        if expected == report.category:
-            st.success(f"Matches the expected answer for {result.case_id}: `{expected.value}`")
-        else:
-            st.warning(f"Expected `{expected.value}` for {result.case_id}, got `{report.category.value}`")
+        facts.append(f"**Expected result for this test case:** {BADGE[expected][1]} "
+                     + ("✓ matches" if expected == report.category else "✗ does not match"))
+    ai = st.session_state.get("ai_used", "")
+    if ai.startswith("offline"):
+        facts.append(f"**AI:** {ai}")
+    else:
+        facts.append(f"**AI:** {ai} · **API calls this run:** {result.llm_calls}"
+                     + (" (the same facts were analyzed before, so the saved reply was reused: no cost)"
+                        if result.llm_calls == 0 else ""))
+    facts.append(f"**Time:** {result.duration_ms / 1000:.1f} s")
+    st.caption("  \n".join(facts))
 
     tab_report, tab_diagram, tab_ai, tab_md = st.tabs(["Report", "Dependency diagram", "What the AI saw",
                                                        "Markdown"])
     with tab_report:
-        st.subheader("Why")
-        st.markdown(report.explanation or "_No explanation._")
+        explanation = (report.explanation or "").partition("\n\n**Model vs. test:** ")[0]
 
-        st.subheader("Findings")
-        if report.findings:
-            st.dataframe(pd.DataFrame([{
-                "": BADGE[f.category][0], "object": f.object_name.removeprefix("public."),
-                "category": f.category.value, "evidence": f.evidence, "source": f.source,
-            } for f in report.findings]), hide_index=True, width="stretch")
-        else:
-            st.write("No findings: nothing that depends on this change was affected.")
+        st.markdown("##### 1. What happens (AI's explanation)")
+        st.markdown(explanation.strip() or "_No explanation._")
 
-        st.subheader("Safer migration plan")
-        st.markdown(report.safer_plan or "_No plan needed or none provided._")
-        checks = result.plan_checks
-        if report.plan_verified is True:
-            st.success(f"✅ Verified on a shadow copy: the first phase ran without breaking or changing "
-                       f"anything (attempt {len(checks)} of {len(checks)}).")
-        elif report.plan_verified is False:
-            st.error(f"❌ The plan did not pass the shadow-copy check after {len(checks)} attempt(s).")
-        elif checks:
-            st.warning("The plan could not be verified: " + "; ".join(checks[-1]["lines"]))
-        elif report.safer_plan:
-            st.caption("Not verified on a shadow copy.")
-        if checks:
-            with st.expander(f"Plan verification attempts ({len(checks)})"):
-                st.caption("The system (not the AI) checked each plan_sql against the allowlist and ran it on "
-                           "the disposable copy, then rolled back. Only this summary went back to the AI.")
-                for c in checks:
-                    icon = {"passed": "✅", "failed": "❌", "rejected": "⛔"}.get(c["status"], "⚠️")
-                    st.markdown(f"**Attempt {c['attempt']}** · {icon} {c['status']}")
-                    st.code(";\n".join(c["plan_sql"]) or "(empty)", language="sql")
-                    st.code("\n".join(c["lines"]), language="text")
+        st.markdown("##### 2. What is affected")
+        _render_impact(result, report)
+
+        if report.safer_plan:
+            st.markdown("##### 3. AI suggestion: a safer way to make this change")
+            st.markdown(report.safer_plan)
+            checks = result.plan_checks
+            first = checks[-1]["plan_sql"] if checks else []
+            if first:
+                st.markdown("**SQL for step 1** (this is what was tested):")
+                st.code(_sql_block(first), language="sql", wrap_lines=True)
+            if report.plan_verified is True:
+                st.success("✅ **Step 1 test: passed.** Running it on the copy broke nothing and changed no data.")
+            elif report.plan_verified is False:
+                st.error(f"❌ **Step 1 test: failed** after {len(checks)} attempts. Do not use it as is.")
+            elif checks:
+                st.warning("⚠️ **Step 1 could not be tested:** " + "; ".join(checks[-1]["lines"]))
 
         if report.ml_prediction:
-            st.subheader("ML prediction (not a test result)")
-            for p in report.ml_prediction.values():
-                size = "current table size" if p.get("table_rows") is None else f"{p['table_rows']:,} rows"
-                if p.get("supported"):
-                    conf = max((p.get("probabilities") or {}).values(), default=0.0)
-                    cat = getattr(p.get("category"), "value", p.get("category"))
-                    st.write(f"- {size}: `{cat}`, confidence {conf:.2f}")
-                else:
-                    st.write(f"- {size}: no prediction ({p.get('note', '')})")
+            st.markdown("##### " + ("4" if report.safer_plan else "3") + ". ML model's guess (advice only, not a test)")
+            st.markdown("\n".join(_ml_lines(report)))
 
-        with st.expander(f"What was checked ({len(report.checked)} views/queries) and limitations"):
-            st.write(", ".join(f"`{n.removeprefix('public.')}`" for n in report.checked) or "nothing compared")
-            for item in report.limitations:
-                st.markdown(f"- {item}")
+        with st.expander("More details (what was compared, limits of this check, every plan attempt)"):
+            st.markdown("**Compared before and after the change:** "
+                        + (", ".join(f"`{_display_name(result, c)}`" for c in report.checked) or "nothing"))
+            if report.limitations:
+                st.markdown("**Limits of this check**\n" + "\n".join(f"- {item}" for item in report.limitations))
+            for c in result.plan_checks:
+                mark = {"passed": "✅", "failed": "❌", "rejected": "⛔"}.get(c["status"], "⚠️")
+                st.markdown(f"**Safer-plan attempt {c['attempt']}:** {mark} {c['status']}")
+                st.code(_sql_block(c["plan_sql"]) or "(empty)", language="sql", wrap_lines=True)
+                st.code("\n".join(c["lines"]), language="text")
 
     with tab_diagram:
         categories = {f.object_name: f.category for f in report.findings}
@@ -506,8 +793,9 @@ def render_analysis() -> None:
         if targets:
             src = to_mermaid(result.graph, targets, categories)
             mermaid(src, height=120 + 60 * src.count("-->"))
-            st.caption("🔴 will break · 🟠 silent change · 🟣 lock risk · 🟢 connected but safe · "
-                       "grey = the changed object")
+            st.caption("Grey box = what you changed · arrow = \"is read by\" · plain box = view in the database · "
+                       "rounded shape = report SQL file in `queries/` (not in the database)  \n"
+                       "🔴 will break · 🟠 results change · 🟣 has to wait (lock) · 🟢 no problem")
         else:
             if not result.targets:
                 st.write("The migration parser didn't recognise this statement, so there's no changed table or "

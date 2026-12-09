@@ -20,6 +20,8 @@ def _node_id(name: str) -> str:
 
 
 def _label(name: str) -> str:
+    if name.startswith("query:"):  # a project SQL file, not a database object
+        return f"queries/{name.removeprefix('query:')}.sql"
     return name.removeprefix("public.")
 
 
