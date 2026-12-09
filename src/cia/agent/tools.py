@@ -88,6 +88,27 @@ def find_dependents(graph: LineageGraph, targets: list[str]) -> list[dict]:
     return out
 
 
+def table_columns(graph: LineageGraph, targets: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """Column names and types of each table the migration changes (metadata only, no rows).
+
+    The LLM needs them to write a safer plan that keeps the original type, e.g. a replacement
+    column `numeric(5,2)` rather than a bare `numeric`.
+    """
+    out: dict[str, list[tuple[str, str]]] = {}
+    for target in targets:
+        try:
+            node = graph.resolve(target)
+        except KeyError:
+            continue  # a table or column the change creates
+        data = graph.g.nodes[node]
+        table = data.get("relation", node) if data.get("kind") == "column" else node
+        if graph.g.nodes.get(table, {}).get("kind") != "table" or table in out:
+            continue
+        cols = [c for c in graph.g.successors(table) if graph.g.nodes[c].get("kind") == "column"]
+        out[table] = [(c.rsplit(".", 1)[1], graph.g.nodes[c].get("type", "?")) for c in cols]
+    return out
+
+
 MAX_VIEW_SQL = 2000  # per view, characters
 
 

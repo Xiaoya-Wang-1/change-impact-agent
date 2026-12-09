@@ -68,6 +68,8 @@ Rules:
    statements. Describe data backfills and later steps in safer_plan instead. The system tests
    plan_sql on a disposable copy: it passes only if nothing errors, no view or query result
    changes and no table stays locked. Use an empty list only when the category is safe.
+   When the plan adds a column that replaces an existing one, give it the existing column's exact
+   type from "Columns of ..." (e.g. numeric(5,2), not numeric).
 
 Reply with only a JSON object:
 {"category": "<shadow test category>",
@@ -89,6 +91,7 @@ class Facts:
     ml: dict
     shadow: ShadowResult
     views: dict[str, str] = field(default_factory=dict)  # affected view -> SQL definition (code, no data)
+    tables: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # changed table -> (column, type)
 
 
 @dataclass
@@ -131,6 +134,7 @@ def gather_facts(migration: str, graph: LineageGraph, shadow_dbname: str, querie
     t = time.perf_counter()
     dependents = tools.find_dependents(graph, [c["target"] for c in changes])
     views = tools.view_definitions(graph, dependents)
+    tables = tools.table_columns(graph, [c["target"] for c in changes])
     log.event("tool", name="find_dependents", ms=_ms(t), views_sent=sorted(views),
               result=[{"target": d["target"], "n": len(d["dependents"])} for d in dependents])
 
@@ -146,13 +150,16 @@ def gather_facts(migration: str, graph: LineageGraph, shadow_dbname: str, querie
     log.event("tool", name="run_shadow_test", ms=_ms(t), result={
         "category": shadow.category.value, "migration_ok": shadow.migration_ok,
         "n_findings": len(shadow.findings), "checked": len(shadow.checked)})
-    return Facts(migration, changes, dependents, ml, shadow, views)
+    return Facts(migration, changes, dependents, ml, shadow, views, tables)
 
 
 def facts_prompt(f: Facts) -> str:
     """The user message: every fact as plain text. Metadata only; see tools.scrub()."""
     lines = ["Migration:", f.migration.strip(), "", "Changed objects:"]
     lines += [f"- {c['target']} ({c['action']})" for c in f.changes] or ["- none recognised"]
+    for table, cols in f.tables.items():  # names and types only, never rows
+        lines += ["", f"Columns of {table} (name and type, before the change):"]
+        lines += [f"- {col} {typ}" for col, typ in cols]
     lines += ["", "Dependents (from the dependency map):"]
     deps = [d for t in f.dependents for d in t["dependents"]]
     lines += [f"- {d['name']} ({d['kind']}, depth {d['depth']})" for d in deps] or ["- none found"]
